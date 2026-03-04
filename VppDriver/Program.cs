@@ -1,5 +1,4 @@
-﻿using Cognex.VisionPro;
-using Cognex.VisionPro.Implementation.Internal;
+using Cognex.VisionPro;
 using Cognex.VisionPro.QuickBuild;
 using Cognex.VisionPro.ToolBlock;
 using Cognex.VisionPro.ToolGroup;
@@ -12,11 +11,10 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
-using System.Xml.Linq;
-using System.Xml;
 
-namespace VppDriver
+namespace VppDriverMcp
 {
+    // MCP JSON-RPC 请求结构
     public class JsonRpcRequest
     {
         public string jsonrpc { get; set; }
@@ -27,6 +25,7 @@ namespace VppDriver
 
     class Program
     {
+        // --- 全局状态 ---
         private static readonly Dictionary<string, object> toolCache = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<Type, PropertyInfo[]> typePropertiesCache = new Dictionary<Type, PropertyInfo[]>();
         private static object vppObject;
@@ -36,8 +35,11 @@ namespace VppDriver
         [STAThread]
         static void Main(string[] args)
         {
+            // 1. 接管 Stdout
             _claudeChannel = Console.Out;
-            Console.SetOut(Console.Error); // 杂音全部进 Error
+            // 2. 屏蔽 VisionPro 日志
+            Console.SetOut(Console.Error);
+
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
 
@@ -48,7 +50,10 @@ namespace VppDriver
 
                 RunMcpLoop();
             }
-            catch (Exception ex) { Log($"[FATAL CRASH] {ex}"); }
+            catch (Exception ex)
+            {
+                Log($"[FATAL CRASH] {ex}");
+            }
         }
 
         static void RunMcpLoop()
@@ -76,20 +81,27 @@ namespace VppDriver
                             {
                                 protocolVersion = "2024-11-05",
                                 capabilities = new { tools = new { listChanged = true } },
-                                serverInfo = new { name = "visionpro-vpp-driver", version = "9.5.0" }
+                                serverInfo = new { name = "visionpro-vpp-driver", version = "9.2.0" }
                             };
                         }
                         else if (request.method == "tools/list") result = new { tools = GetMcpTools() };
                         else if (request.method == "tools/call") result = HandleToolCall(request.@params);
                         else if (request.method == "ping") result = new { };
                     }
-                    catch (Exception ex) { isError = true; errorMsg = ex.Message; }
+                    catch (Exception ex)
+                    {
+                        isError = true;
+                        errorMsg = ex.Message;
+                    }
 
                     if (request.id != null)
                     {
-                        string jsonRes = isError
-                            ? JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32603, message = errorMsg } }, Newtonsoft.Json.Formatting.None)
-                            : JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, result = result }, Newtonsoft.Json.Formatting.None);
+                        string jsonRes;
+                        if (isError)
+                            jsonRes = JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32603, message = errorMsg } }, Formatting.None);
+                        else
+                            jsonRes = JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, result = result }, Formatting.None);
+
                         _claudeChannel.WriteLine(jsonRes);
                         _claudeChannel.Flush();
                     }
@@ -104,11 +116,14 @@ namespace VppDriver
             {
                 new { name = "vpp_load_file", description = "Load VPP file.", inputSchema = new { type = "object", properties = new { file_path = new { type = "string" } }, required = new[] { "file_path" } } },
                 new { name = "vpp_list_tools", description = "List all tools.", inputSchema = new { type = "object", properties = new { } } },
-                new { name = "vpp_get_property", description = "Get value or inspect structure (path='.' for root).", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" } }, required = new[] { "tool_name", "path" } } },
-                new { name = "vpp_set_property", description = "Set property value.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" }, value = new { type = "string" } }, required = new[] { "tool_name", "path", "value" } } },
-                new { name = "vpp_extract_script", description = "Extract C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
-                new { name = "vpp_inject_script", description = "Inject C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
-                new { name = "vpp_create_tool", description = "Create new VisionPro tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" } } }, required = new[] { "parent_name", "tool_type" } } }
+                new { name = "vpp_get_property", description = "Get value or inspect object structure (use path='.' for root).", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" } }, required = new[] { "tool_name", "path" } } },
+                new { name = "vpp_set_property", description = "Set value.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" }, value = new { type = "string" } }, required = new[] { "tool_name", "path", "value" } } },
+                new { name = "vpp_extract_script", description = "Extract C# script.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
+                new { name = "vpp_inject_script", description = "Inject C# script.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
+                new { name = "vpp_create_tool", description = "Create new VisionPro tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_type" } } },
+                new { name = "vpp_add_binding", description = "Create data binding between tools.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, source_tool = new { type = "string" }, source_path = new { type = "string" }, dest_path = new { type = "string" } }, required = new[] { "parent_name", "source_tool", "source_path", "dest_path" } } },
+                new { name = "vpp_add_terminal", description = "Add Input/Output terminal to ToolBlock.", inputSchema = new { type = "object", properties = new { block_name = new { type = "string" }, terminal_name = new { type = "string" }, type_name = new { type = "string" }, is_input = new { type = "boolean" } }, required = new[] { "block_name", "terminal_name", "type_name", "is_input" } } },
+                new { name = "vpp_add_collection_item", description = "Add item to collection.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, item_type = new { type = "string" }, constructor_args = new { type = "array", items = new { type = "string" } } }, required = new[] { "parent_name", "item_type" } } }
             };
         }
 
@@ -118,41 +133,32 @@ namespace VppDriver
             JObject args = paramsToken["arguments"] as JObject;
             string output = "";
             bool isErr = false;
+
             try
             {
+                string tName = args?["tool_name"]?.ToString();
+                string path = args?["path"]?.ToString();
+                string val = args?["value"]?.ToString();
+                string code = args?["code"]?.ToString();
+
                 switch (name)
                 {
                     case "vpp_load_file": output = LoadVppFile(args?["file_path"]?.ToString()); break;
                     case "vpp_list_tools": output = toolCache.Count == 0 ? "No tools." : string.Join("\n", toolCache.Select(k => $"- {k.Key} ({k.Value.GetType().Name})")); break;
-                    case "vpp_get_property": output = HandleGetSetRequest("get", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), null); break;
-                    case "vpp_set_property": output = HandleGetSetRequest("set", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["value"]?.ToString()); break;
-                    case "vpp_extract_script": output = TryGetScriptCode(FindToolByName(args?["tool_name"]?.ToString())) ?? "No script."; break;
+                    case "vpp_get_property":
+                        if (path == ".") path = "";
+                        output = HandleGetSetRequest("get", tName, path, null);
+                        break;
+                    case "vpp_set_property": output = HandleGetSetRequest("set", tName, path, val); break;
+                    case "vpp_extract_script": output = TryGetScriptCode(FindToolByName(tName)) ?? "No script."; break;
                     case "vpp_inject_script":
-                        {
-                            var host = FindToolByName(args?["tool_name"]?.ToString());
-                            if (host == null)
-                            {
-                                output = $"Error: Tool '{args?["tool_name"]}' not found.";
-                                isErr = true;
-                                break;
-                            }
-
-                            string msg;
-                            bool ok = TrySetScriptCode(host, args?["code"]?.ToString() ?? "", out msg);
-
-                            if (ok)
-                            {
-                                CogSerializer.SaveObjectToFile(vppObject, vppPath);
-                                output = "Success & Saved. " + msg;
-                            }
-                            else
-                            {
-                                output = "Failed. " + msg;
-                                isErr = true;
-                            }
-                            break;
-                        }
-                    case "vpp_create_tool": output = CreateTool(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString(), args?["args"] as JArray); break;
+                        if (TrySetScriptCode(FindToolByName(tName), code)) { CogSerializer.SaveObjectToFile(vppObject, vppPath); output = "Success & Saved."; }
+                        else { output = "Failed."; isErr = true; }
+                        break;
+                    case "vpp_create_tool": output = CreateTool(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString()); break;
+                    case "vpp_add_binding": output = AddBinding(args?["parent_name"]?.ToString(), args?["source_tool"]?.ToString(), args?["source_path"]?.ToString(), args?["dest_path"]?.ToString()); break;
+                    case "vpp_add_terminal": output = AddTerminal(args?["block_name"]?.ToString(), args?["terminal_name"]?.ToString(), args?["type_name"]?.ToString(), args?["is_input"]?.ToObject<bool>() ?? false); break;
+                    case "vpp_add_collection_item": output = AddCollectionItem(args?["parent_name"]?.ToString(), args?["item_type"]?.ToString(), args?["constructor_args"]?.ToObject<string[]>()); break;
                     default: output = "Unknown tool."; isErr = true; break;
                 }
             }
@@ -160,333 +166,15 @@ namespace VppDriver
             return new { content = new[] { new { type = "text", text = output } }, isError = isErr };
         }
 
-        // --- 核心：万能类型解析器 ---
-
-        // --- 核心：万能类型解析器 (修复版 - 支持按需加载 DLL) ---
-
-        // --- 核心：万能类型解析器 (终极修复版) ---
-
-        static object SmartParseValue(Type targetType, string valStr)
-        {
-            // --- 0. 对象引用解析 (@ToolName) ---
-            if (valStr != null && valStr.StartsWith("@"))
-            {
-                // 去掉 @，剩下的就是工具名
-                string toolName = valStr.Substring(1);
-                object tool = FindToolByName(toolName);
-                if (tool != null) return tool;
-                // 如果找不到，暂时先返回 valStr 原值，或者抛出异常？
-                // 这里选择抛出异常，因为如果用户用了 @，肯定是期望拿到对象的
-                throw new ArgumentException($"Tool reference '{valStr}' not found.");
-            }
-
-            if (targetType.IsEnum)
-            {
-                // 1. 尝试直接解析 (Elongation)
-                try { return Enum.Parse(targetType, valStr, true); } catch { }
-
-                // 2. 尝试去掉命名空间 (Cognex...Constants.Elongation -> Elongation)
-                if (valStr.Contains("."))
-                {
-                    string simpleName = valStr.Substring(valStr.LastIndexOf('.') + 1);
-                    try { return Enum.Parse(targetType, simpleName, true); } catch { }
-                }
-
-                // 3. 尝试解析整数值 (42 -> NotClipped)
-                if (int.TryParse(valStr, out int iVal))
-                    return Enum.ToObject(targetType, iVal);
-            }
-            // 基础类型直接转
-            return Convert.ChangeType(valStr, targetType);
-        }
-
-        static Type ResolveVisionProType(string toolTypeStr)
-        {
-            string fullTypeName = toolTypeStr;
-
-            // 1. 智能推断完整命名空间 (如果用户只传了 "CogPMAlignTool")
-            if (!fullTypeName.Contains("."))
-            {
-                // CogPMAlignTool -> 截取出 "PMAlign" -> 拼成 "Cognex.VisionPro.PMAlign.CogPMAlignTool"
-                string moduleName = toolTypeStr.Substring(3).Replace("Tool", "");
-                if (toolTypeStr == "CogFixtureTool") moduleName = "CalibFix"; // 处理特例
-                fullTypeName = $"Cognex.VisionPro.{moduleName}.{toolTypeStr}";
-            }
-
-            // 2. 尝试从当前内存的程序集中【精准读取】 (避免使用 GetTypes() 导致引发异常)
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (asm.IsDynamic) continue;
-                Type t = asm.GetType(fullTypeName, false, true);
-                if (t != null) return t;
-            }
-
-            // 3. 尝试从你复制进来的 DLL 文件中加载
-            string[] parts = fullTypeName.Split('.');
-            if (parts.Length >= 3)
-            {
-                // 拼出 Cognex.VisionPro.PMAlign.dll
-                string dllFileName = $"{parts[0]}.{parts[1]}.{parts[2]}.dll";
-                string dllPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, dllFileName);
-
-                if (File.Exists(dllPath))
-                {
-                    try
-                    {
-                        Assembly loadedAsm = Assembly.LoadFrom(dllPath);
-                        Type t = loadedAsm.GetType(fullTypeName, false, true);
-                        if (t != null) return t;
-                    }
-                    catch (Exception ex)
-                    {
-                        Log($"[Error] DLL 找到了，但加载内部类失败: {ex.Message}");
-                    }
-                }
-                else
-                {
-                    Log($"[Warning] 目录中没有找到文件: {dllFileName}");
-                }
-            }
-
-            // 4. 兜底方案：尝试去系统全局 GAC 里强行唤醒
-            try
-            {
-#pragma warning disable CS0618
-                Assembly gacAsm = Assembly.LoadWithPartialName($"{parts[0]}.{parts[1]}.{parts[2]}");
-#pragma warning restore CS0618
-                if (gacAsm != null)
-                {
-                    Type t = gacAsm.GetType(fullTypeName, false, true);
-                    if (t != null) return t;
-                }
-            }
-            catch { }
-
-            Log($"[Error] 彻底找不到类型: {fullTypeName}。请检查拼写或依赖项。");
-            return null;
-        }
-
-        static Type FindTypeInLoadedAssemblies(string typeName)
-        {
-            foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
-            {
-                if (asm.IsDynamic || asm.FullName.StartsWith("System") || asm.FullName.StartsWith("mscorlib")) continue;
-                try
-                {
-                    // 1. 尝试全名匹配
-                    Type t = asm.GetType(typeName, false, true);
-                    if (t != null) return t;
-
-                    // 2. 尝试类名匹配 (忽略命名空间)
-                    // VisionPro 的类名 CogPMAlignTool 是唯一的，直接对名字就行
-                    t = asm.GetTypes().FirstOrDefault(x => x.Name.Equals(typeName, StringComparison.OrdinalIgnoreCase));
-                    if (t != null) return t;
-                }
-                catch { }
-            }
-            return null;
-        }
-        // --- 核心：创建工具与容器适配 ---
-
-        static string CreateTool(string parentName, string toolTypeName, string newToolName, JArray constructorArgs = null)
-        {
-            // 1. 解析父容器 (支持 "ToolName.SubProperty" 语法)
-            object container = null;
-            string rootName = parentName;
-            string subPath = "";
-
-            if (parentName.Contains("."))
-            {
-                string[] parts = parentName.Split(new[] { '.' }, 2);
-                rootName = parts[0];
-                subPath = parts[1];
-            }
-
-            object rootTool = FindToolByName(rootName);
-            if (rootTool == null) return $"Error: Parent tool '{rootName}' not found.";
-
-            if (string.IsNullOrEmpty(subPath))
-            {
-                // 默认容器行为
-                if (rootTool is CogToolBlock tb) container = tb.Tools;
-                else if (rootTool is CogToolGroup tg) container = tg.Tools;
-                else if (rootTool is CogJob job)
-                {
-                    if (job.VisionTool == null) job.VisionTool = new CogToolGroup();
-                    if (job.VisionTool is CogToolGroup jtg) container = jtg.Tools;
-                }
-            }
-            else
-            {
-                // 解析子属性作为容器 (例如 MyToolBlock.Inputs)
-                if (TryResolveProperty(rootTool, subPath, out object targetObj, out PropertyInfo _))
-                {
-                    container = targetObj;
-                }
-                else
-                {
-                    return $"Error: Could not resolve container path '{subPath}' on '{rootName}'.";
-                }
-            }
-
-            if (container == null) return "Error: Target container is null or invalid.";
-
-            // 2. 解析工具类型
-            Type toolType = ResolveVisionProType(toolTypeName);
-            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.";
-
-            try
-            {
-                // 3. 特殊处理 CogToolBlockTerminalCollection
-                if (container is CogToolBlockTerminalCollection termCollection)
-                {
-                    if (constructorArgs == null || constructorArgs.Count < 1)
-                        return "Error: Creating a terminal requires at least 1 argument (the DataType string).";
-
-                    string dataTypeName = constructorArgs[0].ToString();
-                    Type dataType = ResolveVisionProType(dataTypeName);
-                    if (dataType == null) return $"Error: Could not resolve terminal data type '{dataTypeName}'.";
-
-                    // CogToolBlockTerminal(string name, Type valueType)
-                    object terminal = Activator.CreateInstance(toolType, new object[] { newToolName, dataType });
-
-                    termCollection.Add((CogToolBlockTerminal)terminal);
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
-                    return $"Success: Created Terminal '{newToolName}' ({dataType.Name}) in '{parentName}'.";
-                }
-
-                // --- NEW: Handle CogDataBindingsCollection specifically ---
-                if (container is CogDataBindingsCollection bindings)
-                {
-                    if (constructorArgs == null || constructorArgs.Count < 4)
-                        return "Error: DataBinding requires 4 arguments (SourceObj, SourcePath, DestObj, DestPath).";
-
-                    try
-                    {
-                        object srcObj = SmartParseValue(typeof(object), constructorArgs[0].ToString());
-                        string srcPath = constructorArgs[1].ToString();
-                        string dstPath = constructorArgs[3].ToString();
-
-                        // Check for existing binding to allow overwrite
-                        CogDataBinding existing = null;
-                        foreach (CogDataBinding b in bindings)
-                        {
-                            if (b.DestinationPath == dstPath)
-                            {
-                                existing = b;
-                                break;
-                            }
-                        }
-                        if (existing != null) bindings.Remove(existing);
-
-                        bindings.Add(dstPath, srcObj, srcPath);
-
-                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
-                        return $"Success: Added Binding ({srcPath} -> {dstPath}) to '{parentName}' (Overwrote: {existing != null}).";
-                    }
-                    catch (Exception ex)
-                    {
-                        return $"Error creating binding: {ex.Message}";
-                    }
-                }
-
-                // 4. 标准 ICogTool 创建流程 (CogToolCollection)
-                if (container is CogToolCollection toolCollection)
-                {
-                    // 假设标准工具都是无参构造
-                    ICogTool newTool = (ICogTool)Activator.CreateInstance(toolType);
-                    if (!string.IsNullOrEmpty(newToolName)) newTool.Name = newToolName;
-
-                    toolCollection.Add(newTool);
-                    toolCache[newTool.Name] = newTool; // 立即进缓存
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
-
-                    return $"Success: Created '{newTool.Name}' ({toolType.Name}) in '{parentName}'.";
-                }
-
-                // 5. 通用集合支持 (例如 CogBlobMeasureCollection) - 只要有 Add 方法且构造函数匹配
-                MethodInfo addMethod = container.GetType().GetMethod("Add");
-                if (addMethod != null)
-                {
-                    int argCount = constructorArgs?.Count ?? 0;
-                    object newItem = null;
-
-                    // --- 修改点 A: 直接处理枚举/值类型集合 ---
-                    if (toolType.IsEnum || toolType.IsPrimitive || toolType == typeof(string))
-                    {
-                        if (argCount == 1)
-                        {
-                            try
-                            {
-                                newItem = SmartParseValue(toolType, constructorArgs[0].ToString());
-                            }
-                            catch { return $"Error: Failed to parse '{constructorArgs[0]}' as {toolType.Name}."; }
-                        }
-                        else
-                        {
-                            return $"Error: Adding a value type ({toolType.Name}) requires exactly 1 argument.";
-                        }
-                    }
-                    else
-                    {
-                        // --- 修改点 B: 对象类型，智能匹配构造函数 ---
-                        foreach (var ctor in toolType.GetConstructors())
-                        {
-                            var parameters = ctor.GetParameters();
-                            if (parameters.Length == argCount)
-                            {
-                                try
-                                {
-                                    object[] ctorParams = new object[argCount];
-                                    for (int i = 0; i < argCount; i++)
-                                    {
-                                        // 使用 SmartParseValue 替代原来的 Enum.Parse
-                                        ctorParams[i] = SmartParseValue(parameters[i].ParameterType, constructorArgs[i].ToString());
-                                    }
-                                    newItem = ctor.Invoke(ctorParams);
-                                    break;
-                                }
-                                catch { /* 继续尝试下一个构造函数 */ }
-                            }
-                        }
-
-                        // 无参构造兜底
-                        if (newItem == null && argCount == 0)
-                        {
-                            try { newItem = Activator.CreateInstance(toolType); } catch { }
-                        }
-                    }
-
-                    // --- 执行添加 ---
-                    if (newItem != null)
-                    {
-                        addMethod.Invoke(container, new object[] { newItem });
-                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
-                        return $"Success: Added '{newItem}' ({toolType.Name}) to '{parentName}'.";
-                    }
-                    else
-                    {
-                        return $"Error: No matching constructor found for '{toolTypeName}' with {argCount} arguments.";
-                    }
-                }
-
-                return $"Error: Container type '{container.GetType().Name}' is not supported for adding items.";
-            }
-            catch (Exception ex) { return $"Error: {ex.Message}"; }
-        }
-
-        // --- Get/Set 与 属性路径解析 ( operators[0] 支持版 ) ---
+        // --- 核心逻辑 ---
 
         static string HandleGetSetRequest(string mode, string toolName, string path, string val)
         {
             object tool = FindToolByName(toolName);
-            if (tool == null) return $"Error: Tool '{toolName}' not found.";
+            if (tool == null) return "Error: Tool not found.";
 
-            // 处理根路径支持
-            string effectivePath = (path == "." || path == null) ? "" : path;
-
-            if (!TryResolveProperty(tool, effectivePath, out object targetObj, out PropertyInfo prop))
-                return $"Error: Path '{path}' not found on target tool.";
+            if (!TryResolveProperty(tool, path, out object targetObj, out PropertyInfo prop))
+                return $"Error: Path '{path}' not found.";
 
             if (mode == "get")
             {
@@ -495,75 +183,35 @@ namespace VppDriver
 
                 Type t = result.GetType();
                 if (t.IsPrimitive || t.IsEnum || t == typeof(string) || t == typeof(decimal))
+                {
                     return result.ToString();
-
-                StringBuilder sb = new StringBuilder();
-                sb.AppendLine($"[Structure: {t.Name}]");
-                sb.AppendLine(new string('-', 60));
-                sb.AppendLine($"{"Property Name",-35} | {"Type",-15} | {"Value/Detail"}");
-                sb.AppendLine(new string('-', 60));
-                AppendObjectStructure(sb, result, t, "", 0, 1);
-                return sb.ToString();
+                }
+                else
+                {
+                    StringBuilder sb = new StringBuilder();
+                    sb.AppendLine($"[Structure: {t.Name}]");
+                    sb.AppendLine(new string('-', 60));
+                    sb.AppendLine($"{"Property Name",-35} | {"Type",-15} | {"Value/Detail"}");
+                    sb.AppendLine(new string('-', 60));
+                    AppendObjectStructure(sb, result, t, "", 0, 1);
+                    return sb.ToString();
+                }
             }
-            else // mode == "set"
+            else // set
             {
-                if (prop == null || !prop.CanWrite) return $"Error: Property '{path}' is read-only or invalid.";
-
+                if (prop == null || !prop.CanWrite) return "Error: Property is read-only or not a property.";
                 try
                 {
-                    // 🔥【核心魔法：对象引用动态链接】🔥
-                    // 如果传入的值以 "@" 开头，代表我们要进行“工具连线” (例如 "@CogImageFileTool1.OutputImage")
-                    if (val != null && val.StartsWith("@"))
-                    {
-                        string sourcePath = val.Substring(1); // 提取 "@" 后面的部分
-
-                        // 将 "ToolName.PropertyName.SubProperty" 拆分为 "ToolName" 和 "PropertyName.SubProperty"
-                        string[] parts = sourcePath.Split(new[] { '.' }, 2);
-                        string srcToolName = parts[0];
-                        string srcPropPath = parts.Length > 1 ? parts[1] : "";
-
-                        // 1. 找到提供数据的源工具
-                        object srcTool = FindToolByName(srcToolName);
-                        if (srcTool == null) return $"Error: Source tool '{srcToolName}' not found for linking.";
-
-                        // 2. 找到源工具里的具体属性（比如 OutputImage）
-                        if (!TryResolveProperty(srcTool, srcPropPath, out object srcObj, out PropertyInfo srcProp))
-                            return $"Error: Source property '{srcPropPath}' not found on '{srcToolName}'.";
-
-                        // 3. 取出源对象的值 (拿到真正的图像或对象内存地址)
-                        object valueToSet = (srcProp != null) ? srcProp.GetValue(srcObj) : srcObj;
-
-                        // 4. 将源对象的地址，赋值给当前目标工具的属性 (打通任督二脉！)
-                        prop.SetValue(targetObj, valueToSet);
-
-                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
-                        return $"Success: Linked '{toolName}.{path}' to '{sourcePath}'";
-                    }
-
-                    // --- 原有的基础数据类型设置逻辑 (数字、字符串、枚举等) ---
-                    object safeVal;
-                    if (prop.PropertyType.IsEnum)
-                    {
-                        safeVal = Enum.Parse(prop.PropertyType, val, true);
-                    }
-                    else
-                    {
-                        // 处理布尔值等基础类型转换
-                        safeVal = Convert.ChangeType(val, prop.PropertyType);
-                    }
-
+                    object safeVal = prop.PropertyType.IsEnum ? Enum.Parse(prop.PropertyType, val, true) : Convert.ChangeType(val, prop.PropertyType);
                     prop.SetValue(targetObj, safeVal);
                     CogSerializer.SaveObjectToFile(vppObject, vppPath);
-                    return $"Success: Set '{path}' to '{safeVal}'";
+                    return $"Success: Set to {safeVal}";
                 }
-                catch (Exception ex)
-                {
-                    Log($"[SetProperty Error] {ex}");
-                    return $"Error setting property: {ex.Message}";
-                }
+                catch (Exception ex) { return $"Set Error: {ex.Message}"; }
             }
         }
 
+        // --- 修复后的万能解析逻辑 (支持 IList 和 IEnumerable) ---
         static bool TryResolveProperty(object root, string path, out object targetObj, out PropertyInfo targetProp)
         {
             targetObj = root; targetProp = null;
@@ -575,43 +223,91 @@ namespace VppDriver
 
             for (int i = 0; i < parts.Length; i++)
             {
-                if (current == null) return false;
                 string part = parts[i];
+                if (current == null) return false;
 
+                // 索引逻辑 [0] 或 ["Key"]
                 if (part.Contains("[") && part.EndsWith("]"))
                 {
                     try
                     {
                         int open = part.IndexOf("[");
                         string name = part.Substring(0, open);
-                        int idx = int.Parse(part.Substring(open + 1, part.Length - open - 2));
+                        string indexStr = part.Substring(open + 1, part.Length - open - 2);
 
+                        // 1. 先找集合属性 (忽略大小写)
                         PropertyInfo pColl = current.GetType().GetProperty(name, flags);
                         if (pColl == null) return false;
-                        object coll = pColl.GetValue(current);
 
-                        object found = null;
-                        if (coll is IList list && idx < list.Count) found = list[idx];
-                        else if (coll is IEnumerable en)
+                        object coll = pColl.GetValue(current);
+                        if (coll == null) return false;
+
+                        object foundItem = null;
+                        bool itemFound = false;
+
+                        // 尝试解析为整数索引
+                        if (int.TryParse(indexStr, out int idx))
                         {
-                            int cnt = 0;
-                            foreach (var item in en) { if (cnt == idx) { found = item; break; } cnt++; }
+                            // 2a. 尝试 IList (标准列表)
+                            if (coll is IList list)
+                            {
+                                if (idx < list.Count) { foundItem = list[idx]; itemFound = true; }
+                            }
+                            // 2b. 尝试 IEnumerable (兼容 VisionPro 奇怪集合)
+                            else if (coll is IEnumerable en)
+                            {
+                                int count = 0;
+                                foreach (var item in en)
+                                {
+                                    if (count == idx) { foundItem = item; itemFound = true; break; }
+                                    count++;
+                                }
+                            }
+                        }
+                        else
+                        {
+                            // 3. 尝试字符串索引 (针对 Inputs["InputImage"])
+                            // 去除引号
+                            string key = indexStr.Trim('"', '\'');
+
+                            // 查找 Item 属性（索引器）
+                            PropertyInfo indexer = coll.GetType().GetProperty("Item", new[] { typeof(string) });
+                            if (indexer != null)
+                            {
+                                try
+                                {
+                                    foundItem = indexer.GetValue(coll, new object[] { key });
+                                    itemFound = (foundItem != null);
+                                }
+                                catch { }
+                            }
                         }
 
-                        if (found != null)
+                        if (itemFound)
                         {
-                            current = found;
-                            if (i == parts.Length - 1) { targetObj = current; targetProp = null; return true; }
+                            current = foundItem;
+                            if (i == parts.Length - 1)
+                            {
+                                targetObj = current;
+                                targetProp = null; // 是对象本身
+                                return true;
+                            }
                         }
                         else return false;
                     }
                     catch { return false; }
                 }
-                else
+                else // 普通属性
                 {
                     PropertyInfo p = current.GetType().GetProperty(part, flags);
                     if (p == null) return false;
-                    if (i == parts.Length - 1) { targetObj = current; targetProp = p; return true; }
+
+                    if (i == parts.Length - 1)
+                    {
+                        targetObj = current;
+                        targetProp = p;
+                        return true;
+                    }
                     current = p.GetValue(current);
                 }
             }
@@ -622,47 +318,64 @@ namespace VppDriver
         static void AppendObjectStructure(StringBuilder sb, object instance, Type type, string prefix, int currentDepth, int maxDepth)
         {
             if (currentDepth > maxDepth || instance == null) return;
-            var props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance)
-                .Where(p => p.GetIndexParameters().Length == 0).OrderBy(p => p.Name);
+            var props = GetCachedProperties(type);
 
             foreach (var p in props)
             {
-                if (p.Name.EndsWith("Changed") || p.Name == "Tag" || p.Name == "Parent") continue;
-                string valStr = "";
+                string pName = p.Name;
+                if (pName.EndsWith("Changed") || pName.Contains("StateFlags") || pName == "Tag") continue;
+                if (p.GetIndexParameters().Length > 0) continue;
+
+                string fullPath = string.IsNullOrEmpty(prefix) ? pName : $"{prefix}.{pName}";
+                string detail = "";
+
                 try
                 {
-                    object v = p.GetValue(instance);
-                    if (v == null) valStr = "null";
-                    else if (p.PropertyType.IsPrimitive || p.PropertyType == typeof(string) || p.PropertyType.IsEnum) valStr = v.ToString();
-                    else if (v is IEnumerable en && !(v is string))
-                    {
-                        int c = 0; foreach (var _ in en) c++; valStr = $"[Count={c}]";
-                    }
-                    else valStr = $"<{p.PropertyType.Name}>";
+                    object val = p.GetValue(instance);
+                    if (val == null) detail = "null";
+                    else if (p.PropertyType.IsPrimitive || p.PropertyType.IsEnum || p.PropertyType == typeof(string)) detail = val.ToString();
+                    else if (val is IList list) detail = $"[List Count={list.Count}]";
+                    else detail = $"<{p.PropertyType.Name}>";
                 }
-                catch { valStr = "<Err>"; }
+                catch { detail = "<Error>"; }
 
-                sb.AppendLine($"{p.Name,-35} | {p.PropertyType.Name,-15} | {valStr}");
-                if (currentDepth < maxDepth && (p.Name == "RunParams" || p.Name == "Operator" || p.Name == "Operators"))
-                    try { AppendObjectStructure(p.GetValue(instance), p.PropertyType, "", currentDepth + 1, maxDepth, sb); } catch { }
+                sb.AppendLine($"{fullPath,-35} | {p.PropertyType.Name,-15} | {detail}");
+
+                if (currentDepth < maxDepth)
+                {
+                    if (pName == "RunParams" || pName == "Pattern" || pName == "Operator" || pName == "Operators")
+                    {
+                        try
+                        {
+                            object sub = p.GetValue(instance);
+                            AppendObjectStructure(sb, sub, p.PropertyType, fullPath, currentDepth + 1, maxDepth);
+                        }
+                        catch { }
+                    }
+                }
             }
         }
 
-        // 修正原结构递归参数顺序
-        static void AppendObjectStructure(object instance, Type type, string prefix, int currentDepth, int maxDepth, StringBuilder sb)
-            => AppendObjectStructure(sb, instance, type, prefix, currentDepth, maxDepth);
-
-        // --- 加载与遍历 ---
+        private static PropertyInfo[] GetCachedProperties(Type type)
+        {
+            if (!typePropertiesCache.TryGetValue(type, out var props))
+            {
+                props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
+                typePropertiesCache[type] = props;
+            }
+            return props;
+        }
 
         static string LoadVppFile(string path)
         {
+            if (!File.Exists(path)) return "File not found.";
             try
             {
                 vppObject = CogSerializer.LoadObjectFromFile(path);
                 vppPath = path;
                 toolCache.Clear();
                 Traverse(vppObject, (obj, name) => { if (!toolCache.ContainsKey(name)) toolCache[name] = obj; return false; });
-                return $"Loaded {Path.GetFileName(path)}. {toolCache.Count} tools found.";
+                return $"Loaded {Path.GetFileName(path)}. Found {toolCache.Count} tools.";
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
@@ -687,52 +400,182 @@ namespace VppDriver
             return false;
         }
 
-        static CogScriptSupport GetScriptSupport(object host)
+        static string CreateTool(string parentName, string toolType, string newName)
         {
-            if (host == null) return null;
-
-            if (host is CogToolBlock tb) return tb.Script;
-            if (host is CogToolGroup tg) return tg.Script;
-
-            if (host is CogJob j)
+            try
             {
-                if (j.VisionTool is CogToolGroup jtg) return jtg.Script;
-                return j.JobScript as CogScriptSupport;
-            }
+                object parent = FindToolByName(parentName);
+                if (parent == null) return "Parent not found";
 
-            return null;
+                PropertyInfo toolsProp = parent.GetType().GetProperty("Tools");
+                if (toolsProp == null) return "Parent has no Tools collection";
+                object tools = toolsProp.GetValue(parent);
+
+                Type t = Type.GetType(toolType) ?? AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(toolType)).FirstOrDefault(x => x != null);
+                if (t == null) return $"Type '{toolType}' not found";
+
+                object newTool = Activator.CreateInstance(t);
+                if (!string.IsNullOrEmpty(newName))
+                {
+                    PropertyInfo nameProp = newTool.GetType().GetProperty("Name");
+                    if (nameProp != null) nameProp.SetValue(newTool, newName);
+                }
+
+                MethodInfo addMethod = tools.GetType().GetMethod("Add", new[] { typeof(ICogTool) });
+                if (addMethod == null) return "Tools.Add method not found";
+                addMethod.Invoke(tools, new object[] { newTool });
+
+                CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                return "Success";
+            }
+            catch (Exception ex) { return ex.Message; }
         }
+
+        static string AddBinding(string parentName, string sourceToolName, string sourcePath, string destPath)
+        {
+            try
+            {
+                object parent = FindToolByName(parentName);
+                if (parent == null) return $"Error: Parent '{parentName}' not found";
+
+                object bindingsObj = null;
+                if (parent is CogJob j) bindingsObj = j.VisionTool.DataBindings;
+                else
+                {
+                    var p = parent.GetType().GetProperty("DataBindings");
+                    if (p != null) bindingsObj = p.GetValue(parent);
+                }
+
+                if (bindingsObj is CogDataBindingsCollection bindings)
+                {
+                    object sourceTool = FindToolByName(sourceToolName);
+                    if (sourceTool == null) return $"Error: Source tool '{sourceToolName}' not found";
+
+                    // 🔥 --- SMART TERMINAL RESOLVER FOR TOOLBLOCKS --- 🔥
+                    // 破解 QuickBuild 潜规则：找到表面叫 destPath 的引脚，提取其真实 GUID 和类型
+                    if (parent is CogToolBlock tb)
+                    {
+                        CogToolBlockTerminal targetTerm = null;
+
+                        // 遍历找真身
+                        foreach (CogToolBlockTerminal term in tb.Inputs)
+                        {
+                            if (term.Name == destPath) { targetTerm = term; break; }
+
+                            // 深度扫瞄：QuickBuild 经常把显示名藏在其他属性里
+                            foreach (var prop in term.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance))
+                            {
+                                if (prop.PropertyType == typeof(string) && prop.CanRead)
+                                {
+                                    try
+                                    {
+                                        if ((prop.GetValue(term) as string) == destPath)
+                                        {
+                                            targetTerm = term;
+                                            break;
+                                        }
+                                    }
+                                    catch { }
+                                }
+                            }
+                            if (targetTerm != null) break;
+                        }
+
+                        // 找到目标后，完美重写为 QuickBuild 官方要求的终极路径！
+                        if (targetTerm != null)
+                        {
+                            destPath = $"Inputs.Item[\"{targetTerm.Name}\"].Value.({targetTerm.ValueType.FullName})";
+                        }
+                    }
+                    // --------------------------------------------------------
+
+                    // 1. 拔掉旧线（自动防冲突）
+                    CogDataBinding toRemove = null;
+                    foreach (CogDataBinding b in bindings)
+                    {
+                        if (b.DestinationPath == destPath)
+                        {
+                            toRemove = b;
+                            break;
+                        }
+                    }
+                    if (toRemove != null) bindings.Remove(toRemove);
+
+                    // 2. 连上新线
+                    bindings.Add(destPath, sourceTool, sourcePath);
+
+                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    return $"Success: Bound {sourceToolName}.{sourcePath} -> {parentName}.{destPath}";
+                }
+
+                return "Error: No valid CogDataBindingsCollection found on parent.";
+            }
+            catch (Exception ex)
+            {
+                return $"VisionPro Error: {ex.Message}";
+            }
+        }
+        static string AddTerminal(string blockName, string termName, string typeName, bool isInput)
+        {
+            try
+            {
+                object obj = FindToolByName(blockName);
+                if (!(obj is CogToolBlock tb)) return "Not a CogToolBlock";
+
+                var coll = isInput ? tb.Inputs : tb.Outputs;
+
+                foreach (CogToolBlockTerminal term in coll)
+                {
+                    if (term.Name == termName) return "Terminal already exists";
+                }
+
+                Type termType = Type.GetType(typeName) ?? AppDomain.CurrentDomain.GetAssemblies().Select(a => a.GetType(typeName)).FirstOrDefault(x => x != null);
+                if (termType == null) return $"Type '{typeName}' not found";
+
+                var newTerminal = new CogToolBlockTerminal(termName, termType);
+                coll.Add(newTerminal);
+
+                CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                return "Success";
+            }
+            catch (Exception ex) { return ex.Message; }
+        }
+
+       
+        
+
+        static string AddCollectionItem(string parentName, string itemType, string[] args)
+        {
+            return "Not implemented yet";
+        }
+
         static string TryGetScriptCode(object host)
         {
-            var s = GetScriptSupport(host);
+            if (host == null) return null;
+            object s = (host is CogToolBlock tb) ? tb.Script : (host is CogJob j ? (j.VisionTool?.GetType().GetProperty("Script")?.GetValue(j.VisionTool) ?? j.JobScript) : null);
             if (s == null) return null;
-
-            var src = s.Source;
-            return string.IsNullOrWhiteSpace(src) ? null : src;
+            foreach (var n in new[] { "UserSource", "Auth", "Text", "SourceCode" })
+            {
+                var p = s.GetType().GetProperty(n);
+                if (p != null) { var v = p.GetValue(s) as string; if (!string.IsNullOrEmpty(v)) return v; }
+            }
+            return null;
         }
-        static bool TrySetScriptCode(object host, string code, out string msg)
+
+        static bool TrySetScriptCode(object host, string code)
         {
-            msg = "";
-            var s = GetScriptSupport(host);
-            if (s == null) { msg = "No CogScriptSupport found on this host."; return false; }
-
-            s.Source = code;
-
-
-            msg = "Injected into Script.Source and compiled.";
-            return true;
+            if (host == null) return false;
+            object s = (host is CogToolBlock tb) ? tb.Script : (host is CogJob j ? (j.VisionTool?.GetType().GetProperty("Script")?.GetValue(j.VisionTool) ?? j.JobScript) : null);
+            if (s == null) return false;
+            foreach (var n in new[] { "UserSource", "Auth", "Text", "SourceCode" })
+            {
+                var p = s.GetType().GetProperty(n);
+                if (p != null && p.CanWrite) { p.SetValue(s, code); s.GetType().GetMethod("Compile")?.Invoke(s, null); return true; }
+            }
+            return false;
         }
 
         static object FindToolByName(string name) => (name != null && toolCache.TryGetValue(name, out object t)) ? t : null;
         static void Log(string m) => Console.Error.WriteLine(m);
-        private static PropertyInfo[] GetCachedProperties(Type type)
-        {
-            if (!typePropertiesCache.TryGetValue(type, out var props))
-            {
-                props = type.GetProperties(BindingFlags.Public | BindingFlags.Instance);
-                typePropertiesCache[type] = props;
-            }
-            return props;
-        }
     }
 }
