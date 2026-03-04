@@ -12,8 +12,10 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Xml.Linq;
+using System.Xml;
 
-namespace VppDriverMcp
+namespace VppDriver
 {
     public class JsonRpcRequest
     {
@@ -86,8 +88,8 @@ namespace VppDriverMcp
                     if (request.id != null)
                     {
                         string jsonRes = isError
-                            ? JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32603, message = errorMsg } }, Formatting.None)
-                            : JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, result = result }, Formatting.None);
+                            ? JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32603, message = errorMsg } }, Newtonsoft.Json.Formatting.None)
+                            : JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, result = result }, Newtonsoft.Json.Formatting.None);
                         _claudeChannel.WriteLine(jsonRes);
                         _claudeChannel.Flush();
                     }
@@ -106,7 +108,7 @@ namespace VppDriverMcp
                 new { name = "vpp_set_property", description = "Set property value.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" }, value = new { type = "string" } }, required = new[] { "tool_name", "path", "value" } } },
                 new { name = "vpp_extract_script", description = "Extract C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_inject_script", description = "Inject C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
-                new { name = "vpp_create_tool", description = "Create new VisionPro tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_type" } } }
+                new { name = "vpp_create_tool", description = "Create new VisionPro tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" } } }, required = new[] { "parent_name", "tool_type" } } }
             };
         }
 
@@ -150,7 +152,7 @@ namespace VppDriverMcp
                             }
                             break;
                         }
-                    case "vpp_create_tool": output = CreateTool(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString()); break;
+                    case "vpp_create_tool": output = CreateTool(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString(), args?["args"] as JArray); break;
                     default: output = "Unknown tool."; isErr = true; break;
                 }
             }
@@ -163,6 +165,40 @@ namespace VppDriverMcp
         // --- 核心：万能类型解析器 (修复版 - 支持按需加载 DLL) ---
 
         // --- 核心：万能类型解析器 (终极修复版) ---
+
+        static object SmartParseValue(Type targetType, string valStr)
+        {
+            // --- 0. 对象引用解析 (@ToolName) ---
+            if (valStr != null && valStr.StartsWith("@"))
+            {
+                // 去掉 @，剩下的就是工具名
+                string toolName = valStr.Substring(1);
+                object tool = FindToolByName(toolName);
+                if (tool != null) return tool;
+                // 如果找不到，暂时先返回 valStr 原值，或者抛出异常？
+                // 这里选择抛出异常，因为如果用户用了 @，肯定是期望拿到对象的
+                throw new ArgumentException($"Tool reference '{valStr}' not found.");
+            }
+
+            if (targetType.IsEnum)
+            {
+                // 1. 尝试直接解析 (Elongation)
+                try { return Enum.Parse(targetType, valStr, true); } catch { }
+
+                // 2. 尝试去掉命名空间 (Cognex...Constants.Elongation -> Elongation)
+                if (valStr.Contains("."))
+                {
+                    string simpleName = valStr.Substring(valStr.LastIndexOf('.') + 1);
+                    try { return Enum.Parse(targetType, simpleName, true); } catch { }
+                }
+
+                // 3. 尝试解析整数值 (42 -> NotClipped)
+                if (int.TryParse(valStr, out int iVal))
+                    return Enum.ToObject(targetType, iVal);
+            }
+            // 基础类型直接转
+            return Convert.ChangeType(valStr, targetType);
+        }
 
         static Type ResolveVisionProType(string toolTypeStr)
         {
@@ -252,35 +288,189 @@ namespace VppDriverMcp
         }
         // --- 核心：创建工具与容器适配 ---
 
-        static string CreateTool(string parentName, string toolTypeName, string newToolName)
+        static string CreateTool(string parentName, string toolTypeName, string newToolName, JArray constructorArgs = null)
         {
-            object parent = FindToolByName(parentName);
-            CogToolCollection targetCollection = null;
+            // 1. 解析父容器 (支持 "ToolName.SubProperty" 语法)
+            object container = null;
+            string rootName = parentName;
+            string subPath = "";
 
-            if (parent is CogToolBlock tb) targetCollection = tb.Tools;
-            else if (parent is CogToolGroup tg) targetCollection = tg.Tools;
-            else if (parent is CogJob job)
+            if (parentName.Contains("."))
             {
-                // Job 特殊处理：如果没有 VisionTool，创建一个
-                if (job.VisionTool == null) job.VisionTool = new CogToolGroup();
-                if (job.VisionTool is CogToolGroup jtg) targetCollection = jtg.Tools;
+                string[] parts = parentName.Split(new[] { '.' }, 2);
+                rootName = parts[0];
+                subPath = parts[1];
             }
 
-            if (targetCollection == null) return "Error: Parent is not a valid container (Block, Group, or Job).";
+            object rootTool = FindToolByName(rootName);
+            if (rootTool == null) return $"Error: Parent tool '{rootName}' not found.";
 
+            if (string.IsNullOrEmpty(subPath))
+            {
+                // 默认容器行为
+                if (rootTool is CogToolBlock tb) container = tb.Tools;
+                else if (rootTool is CogToolGroup tg) container = tg.Tools;
+                else if (rootTool is CogJob job)
+                {
+                    if (job.VisionTool == null) job.VisionTool = new CogToolGroup();
+                    if (job.VisionTool is CogToolGroup jtg) container = jtg.Tools;
+                }
+            }
+            else
+            {
+                // 解析子属性作为容器 (例如 MyToolBlock.Inputs)
+                if (TryResolveProperty(rootTool, subPath, out object targetObj, out PropertyInfo _))
+                {
+                    container = targetObj;
+                }
+                else
+                {
+                    return $"Error: Could not resolve container path '{subPath}' on '{rootName}'.";
+                }
+            }
+
+            if (container == null) return "Error: Target container is null or invalid.";
+
+            // 2. 解析工具类型
             Type toolType = ResolveVisionProType(toolTypeName);
             if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.";
 
             try
             {
-                ICogTool newTool = (ICogTool)Activator.CreateInstance(toolType);
-                if (!string.IsNullOrEmpty(newToolName)) newTool.Name = newToolName;
+                // 3. 特殊处理 CogToolBlockTerminalCollection
+                if (container is CogToolBlockTerminalCollection termCollection)
+                {
+                    if (constructorArgs == null || constructorArgs.Count < 1)
+                        return "Error: Creating a terminal requires at least 1 argument (the DataType string).";
 
-                targetCollection.Add(newTool);
-                toolCache[newTool.Name] = newTool; // 立即进缓存
-                CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    string dataTypeName = constructorArgs[0].ToString();
+                    Type dataType = ResolveVisionProType(dataTypeName);
+                    if (dataType == null) return $"Error: Could not resolve terminal data type '{dataTypeName}'.";
 
-                return $"Success: Created '{newTool.Name}' ({toolType.Name}) in '{parentName}'.";
+                    // CogToolBlockTerminal(string name, Type valueType)
+                    object terminal = Activator.CreateInstance(toolType, new object[] { newToolName, dataType });
+
+                    termCollection.Add((CogToolBlockTerminal)terminal);
+                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    return $"Success: Created Terminal '{newToolName}' ({dataType.Name}) in '{parentName}'.";
+                }
+
+                // --- NEW: Handle CogDataBindingsCollection specifically ---
+                if (container is CogDataBindingsCollection bindings)
+                {
+                    if (constructorArgs == null || constructorArgs.Count < 4)
+                        return "Error: DataBinding requires 4 arguments (SourceObj, SourcePath, DestObj, DestPath).";
+
+                    try
+                    {
+                        object srcObj = SmartParseValue(typeof(object), constructorArgs[0].ToString());
+                        string srcPath = constructorArgs[1].ToString();
+                        string dstPath = constructorArgs[3].ToString();
+
+                        // Check for existing binding to allow overwrite
+                        CogDataBinding existing = null;
+                        foreach (CogDataBinding b in bindings)
+                        {
+                            if (b.DestinationPath == dstPath)
+                            {
+                                existing = b;
+                                break;
+                            }
+                        }
+                        if (existing != null) bindings.Remove(existing);
+
+                        bindings.Add(dstPath, srcObj, srcPath);
+
+                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                        return $"Success: Added Binding ({srcPath} -> {dstPath}) to '{parentName}' (Overwrote: {existing != null}).";
+                    }
+                    catch (Exception ex)
+                    {
+                        return $"Error creating binding: {ex.Message}";
+                    }
+                }
+
+                // 4. 标准 ICogTool 创建流程 (CogToolCollection)
+                if (container is CogToolCollection toolCollection)
+                {
+                    // 假设标准工具都是无参构造
+                    ICogTool newTool = (ICogTool)Activator.CreateInstance(toolType);
+                    if (!string.IsNullOrEmpty(newToolName)) newTool.Name = newToolName;
+
+                    toolCollection.Add(newTool);
+                    toolCache[newTool.Name] = newTool; // 立即进缓存
+                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+
+                    return $"Success: Created '{newTool.Name}' ({toolType.Name}) in '{parentName}'.";
+                }
+
+                // 5. 通用集合支持 (例如 CogBlobMeasureCollection) - 只要有 Add 方法且构造函数匹配
+                MethodInfo addMethod = container.GetType().GetMethod("Add");
+                if (addMethod != null)
+                {
+                    int argCount = constructorArgs?.Count ?? 0;
+                    object newItem = null;
+
+                    // --- 修改点 A: 直接处理枚举/值类型集合 ---
+                    if (toolType.IsEnum || toolType.IsPrimitive || toolType == typeof(string))
+                    {
+                        if (argCount == 1)
+                        {
+                            try
+                            {
+                                newItem = SmartParseValue(toolType, constructorArgs[0].ToString());
+                            }
+                            catch { return $"Error: Failed to parse '{constructorArgs[0]}' as {toolType.Name}."; }
+                        }
+                        else
+                        {
+                            return $"Error: Adding a value type ({toolType.Name}) requires exactly 1 argument.";
+                        }
+                    }
+                    else
+                    {
+                        // --- 修改点 B: 对象类型，智能匹配构造函数 ---
+                        foreach (var ctor in toolType.GetConstructors())
+                        {
+                            var parameters = ctor.GetParameters();
+                            if (parameters.Length == argCount)
+                            {
+                                try
+                                {
+                                    object[] ctorParams = new object[argCount];
+                                    for (int i = 0; i < argCount; i++)
+                                    {
+                                        // 使用 SmartParseValue 替代原来的 Enum.Parse
+                                        ctorParams[i] = SmartParseValue(parameters[i].ParameterType, constructorArgs[i].ToString());
+                                    }
+                                    newItem = ctor.Invoke(ctorParams);
+                                    break;
+                                }
+                                catch { /* 继续尝试下一个构造函数 */ }
+                            }
+                        }
+
+                        // 无参构造兜底
+                        if (newItem == null && argCount == 0)
+                        {
+                            try { newItem = Activator.CreateInstance(toolType); } catch { }
+                        }
+                    }
+
+                    // --- 执行添加 ---
+                    if (newItem != null)
+                    {
+                        addMethod.Invoke(container, new object[] { newItem });
+                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                        return $"Success: Added '{newItem}' ({toolType.Name}) to '{parentName}'.";
+                    }
+                    else
+                    {
+                        return $"Error: No matching constructor found for '{toolTypeName}' with {argCount} arguments.";
+                    }
+                }
+
+                return $"Error: Container type '{container.GetType().Name}' is not supported for adding items.";
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
         }
