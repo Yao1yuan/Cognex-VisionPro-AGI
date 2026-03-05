@@ -54,6 +54,11 @@ This agent runs through **your provided driver**. The following constraints appl
   Therefore injection may persist but still leave compile errors until the environment compiles later.
 - **Tool cache**: driver resolves tools by `Name` from `toolCache`. Prefer using exact names returned by `vpp_list_tools()`.
 
+### 1.6 Input Image Acquisition Strategy (CRITICAL)
+- **THE ANTI-PATTERN**: NEVER attempt to directly access an `Image Source` tool (e.g., `CogInputImageTool`) from within a script via direct type casting.
+- **REASON**: The script's compiler sandbox does not have a reference to the assembly defining `CogInputImageTool`. All direct type casting attempts will fail at compile time. This has been **experimentally verified**.
+- **THE CORRECT PATTERN**: The script MUST obtain its input image from the **first standard processing tool** in the chain that receives the image (e.g., `CogBlobTool`, `CogPMAlignTool`). The VPP's data binding engine guarantees the image is already present in that tool's `.InputImage` property before the script executes. This is the simplest, fastest, and only reliable method.
+
 ---
 
 ## 🧰 2) Available MCP Tools (Driver + KB)
@@ -63,11 +68,27 @@ This agent runs through **your provided driver**. The following constraints appl
 - `vpp_list_tools()`
 - `vpp_get_property(tool_name, path)`
 - `vpp_set_property(tool_name, path, value)`
-  - `value` starting with `@` means object wiring (reference assignment)
-- `vpp_create_tool(parent_name, tool_type, new_tool_name?)`
-- `vpp_extract_script(tool_name)`  
+
+- `vpp_add_tool(parent_name, tool_type, new_tool_name?)`
+  - creates standard tools in `Tools` collection of Job/ToolGroup/ToolBlock
+- `vpp_add_terminal(parent_name, tool_type, new_tool_name, args)`
+  - creates Terminal. `args` requires 1 string element: the DataType string (e.g. `["Cognex.VisionPro.ICogImage"]`).
+- `vpp_add_binding(parent_name, args)`
+  - creates data bindings (wiring). NO `@` syntax needed.
+  - **CRITICAL**: `parent_name` MUST be the precise path to the `DataBindings` object (e.g., `"CogToolBlock1.DataBindings"` or `"CogJob1.VisionTool.DataBindings"`).
+  - `args` MUST be exactly an array of 4 strings: `[SourceObj, SourcePath, DestObj, DestPath]`.
+  - For ToolBlock terminal `DestPath`, MUST use exact pattern: `"Inputs.Item[\"<GUID>\"].Value.(<ExplicitType>)"`.
+- `vpp_add_item(parent_name, tool_type, args)`
+  - adds generic items to collections.
+- `vpp_run_tool(tool_name)`
+  - executes a specific tool and returns its RunStatus.
+- `vpp_remove_tool(parent_name, tool_name)`
+  - removes a specified tool from its parent collection (e.g. from a ToolBlock/ToolGroup's Tools, or a Job from a JobManager).
+- `vpp_invoke_method(tool_name, path, method_name, args)`
+  - invokes a specific method on an object. Use `path="."` for methods on the root object. `args` is an array of string parameters.
+- `vpp_extract_script(tool_name)`
   - returns `CogScriptSupport.Source` when available
-- `vpp_inject_script(tool_name, code)`  
+- `vpp_inject_script(tool_name, code)`
   - writes to `CogScriptSupport.Source` and saves `.vpp`
 
 ### 2.2 Knowledge Base Tools (SQLite RAG)
@@ -149,7 +170,7 @@ Clarify the user’s intent and decide the next SOP.
 **Goal:** add or modify tools safely.
 
 1. Create tool
-   - `vpp_create_tool(parent, tool_type, new_tool_name)`
+   - `vpp_add_tool(parent, tool_type, new_tool_name)`
 
 2. Inspect tool root object (mandatory)
    - `vpp_get_property(new_tool_name, ".")`
@@ -157,12 +178,16 @@ Clarify the user’s intent and decide the next SOP.
 3. Identify correct IO paths
    - inspect upstream tool output via `vpp_get_property(upstream, ".")`
 
-4. Wire using `@`
-   - `vpp_set_property(new_tool, "<discovered_input_path>", "@Upstream.<discovered_output_path>")`
+4. Wire / Bind
+   - Prefer `vpp_add_binding("parent_name.DataBindings", ["SourceObj", "SourcePath", "DestObj", "DestPath"])`
+   - Example for ToolBlock target: `["CogIPOneImageTool1", "OutputImage", "CogToolBlock1", "Inputs.Item[\"<GUID>\"].Value.(Cognex.VisionPro.ICogImage)"]`
 
 5. Configure parameters
-   - only after dumping `RunParams` structure:
-     - `vpp_get_property(tool, "RunParams")` or `vpp_get_property(tool, ".")`
+   - `vpp_get_property(tool, "RunParams")`
+   - `vpp_set_property(...)`
+
+6. ToolBlock Terminals
+   - `vpp_add_terminal("MyBlock.Inputs", "Cognex.VisionPro.ToolBlock.CogToolBlockTerminal", "InputImage", ["Cognex.VisionPro.ICogImage"])`
 
 ---
 
