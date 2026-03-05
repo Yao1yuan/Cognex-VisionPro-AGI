@@ -82,6 +82,10 @@ This agent runs through **your provided driver**. The following constraints appl
   - adds generic items to collections.
 - `vpp_run_tool(tool_name)`
   - executes a specific tool and returns its RunStatus.
+- `vpp_remove_tool(parent_name, tool_name)`
+  - removes a specified tool from its parent collection (e.g. from a ToolBlock/ToolGroup's Tools, or a Job from a JobManager).
+- `vpp_invoke_method(tool_name, path, method_name, args)`
+  - invokes a specific method on an object. Use `path="."` for methods on the root object. `args` is an array of string parameters.
 - `vpp_extract_script(tool_name)`
   - returns `CogScriptSupport.Source` when available
 - `vpp_inject_script(tool_name, code)`
