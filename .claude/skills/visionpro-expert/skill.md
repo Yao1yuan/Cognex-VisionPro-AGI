@@ -59,6 +59,14 @@ This agent runs through **your provided driver**. The following constraints appl
 - **REASON**: The script's compiler sandbox does not have a reference to the assembly defining `CogInputImageTool`. All direct type casting attempts will fail at compile time. This has been **experimentally verified**.
 - **THE CORRECT PATTERN**: The script MUST obtain its input image from the **first standard processing tool** in the chain that receives the image (e.g., `CogBlobTool`, `CogPMAlignTool`). The VPP's data binding engine guarantees the image is already present in that tool's `.InputImage` property before the script executes. This is the simplest, fastest, and only reliable method.
 
+### 1.7 "Pins" vs DataBinding (Concept Mapping)
+- **QuickBuild UI Illusion**: In the UI, users "Add Input" to create pins.
+- **API Reality**: Standard tools (Blob, PMAlign, etc.) **DO NOT HAVE TERMINALS**. Their "pins" are simply fixed properties (e.g., `InputImage`).
+- **ToolBlocks**: ToolBlocks *DO* have terminals in `Inputs` collection. You MUST bind to the ToolBlock's `DataBindings` collection, NOT the Job's.
+  - **CORRECT**: `vpp_add_binding("MyToolBlock.DataBindings", ...)`
+  - **WRONG**: `vpp_add_binding("CogJob1.VisionTool.DataBindings", ...)` (unless you specifically mean to bind the Job's internal tool group inputs)
+- **Action**: NEVER try to `vpp_add_terminal` or `add_item` on a standard tool. Instead, use `vpp_add_binding` to link a source to the destination property. The "pin" will automatically appear in the UI when the VPP is reloaded.
+
 ---
 
 ## 🧰 2) Available MCP Tools (Driver + KB)
@@ -77,13 +85,20 @@ This agent runs through **your provided driver**. The following constraints appl
   - creates data bindings (wiring). NO `@` syntax needed.
   - **CRITICAL**: `parent_name` MUST be the precise path to the `DataBindings` object (e.g., `"CogToolBlock1.DataBindings"` or `"CogJob1.VisionTool.DataBindings"`).
   - `args` MUST be exactly an array of 4 strings: `[SourceObj, SourcePath, DestObj, DestPath]`.
-  - For ToolBlock terminal `DestPath`, MUST use exact pattern: `"Inputs.Item[\"<GUID>\"].Value.(<ExplicitType>)"`.
+  - For ToolBlock terminal `DestPath`:
+    - **Smart Resolver**: simply use the terminal name (e.g., `"InputImage"`). The driver automatically resolves the GUID and type path.
+    - Example: `["Image Source", "InputImage", "MyBlock", "InputImage"]`.
+  - **WARNING**: Do NOT bind to `CogJob` (which has no inputs). Bind to `ToolBlock` or `ToolGroup` inside the Job.
 - `vpp_add_item(parent_name, tool_type, args)`
   - adds generic items to collections.
 - `vpp_run_tool(tool_name)`
   - executes a specific tool and returns its RunStatus.
 - `vpp_remove_tool(parent_name, tool_name)`
   - removes a specified tool from its parent collection (e.g. from a ToolBlock/ToolGroup's Tools, or a Job from a JobManager).
+- `vpp_remove_binding(parent_name, args)`
+  - removes a binding from a CogDataBindingsCollection.
+  - `args=["DestObjName", "DestPath"]` to remove a specific binding.
+  - `args=["CLEAR"]` to remove ALL bindings in the collection.
 - `vpp_invoke_method(tool_name, path, method_name, args)`
   - invokes a specific method on an object. Use `path="."` for methods on the root object. `args` is an array of string parameters.
 - `vpp_extract_script(tool_name)`
@@ -180,8 +195,10 @@ Clarify the user’s intent and decide the next SOP.
 
 4. Wire / Bind
    - Prefer `vpp_add_binding("parent_name.DataBindings", ["SourceObj", "SourcePath", "DestObj", "DestPath"])`
-   - Example for ToolBlock target: `["CogIPOneImageTool1", "OutputImage", "CogToolBlock1", "Inputs.Item[\"<GUID>\"].Value.(Cognex.VisionPro.ICogImage)"]`
-
+   - **CRITICAL TRAP**: `CogInputImageTool` (Image Source) **DOES NOT HAVE** an `OutputImage` property. Its output property is named `InputImage`.
+     - ❌ WRONG: Source=`Image Source`, Path=`OutputImage`
+     - ✅ CORRECT: Source=`Image Source`, Path=`InputImage`
+   - Example for ToolBlock target: `["CogIPOneImageTool1", "OutputImage", "CogToolBlock1", "InputImage"]` 
 5. Configure parameters
    - `vpp_get_property(tool, "RunParams")`
    - `vpp_set_property(...)`
@@ -261,6 +278,7 @@ Mandatory:
 
 ### 5.1 "Path not found"
 - You guessed.
+- **Specific Trap**: `OutputImage` on `CogInputImageTool`? -> It doesn't exist. Use `InputImage`.
 - Do: `vpp_get_property(parent, ".")`, locate the actual property, retry.
 
 ### 5.2 Script compile errors
