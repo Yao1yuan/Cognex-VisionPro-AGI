@@ -118,6 +118,7 @@ namespace VppDriver
 
                 // --- 新增：删除功能 ---
                 new { name = "vpp_remove_tool", description = "Remove a tool by name.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_name" } } },
+                new { name = "vpp_remove_binding", description = "Remove DataBinding.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 2 args: [DestObjName, DestPath]" } }, required = new[] { "parent_name", "args" } } },
 
                 // --- 新增：调用方法 ---
                 new { name = "vpp_invoke_method", description = "Invoke a method on a tool or property.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string", description = "Path to the object (e.g. '.', 'RunParams', 'Results')" }, method_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Method arguments" } }, required = new[] { "tool_name", "path", "method_name" } } }
@@ -156,6 +157,7 @@ namespace VppDriver
                     case "vpp_add_item": output = AddGenericItem(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_run_tool": output = HandleRunTool(args?["tool_name"]?.ToString()); break;
                     case "vpp_remove_tool": output = RemoveTool(args?["parent_name"]?.ToString(), args?["tool_name"]?.ToString()); break;
+                    case "vpp_remove_binding": output = RemoveDataBinding(args?["parent_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_invoke_method": output = InvokeMethod(args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["method_name"]?.ToString(), args?["args"] as JArray); break;
 
                     default: output = "Unknown tool."; isErr = true; break;
@@ -205,6 +207,34 @@ namespace VppDriver
 
                     // 3. 解析目标路径 (Args[3])
                     string destPath = constructorArgs[3].ToString();
+
+                    // 🔥 --- SMART TERMINAL RESOLVER (User Request) --- 🔥
+                    // 1. Resolve DESTINATION Terminal (Inputs.Item["GUID"].Value)
+                    if (destObj is CogToolBlock destBlock)
+                    {
+                        foreach (CogToolBlockTerminal term in destBlock.Inputs)
+                        {
+                            if (term.Name == destPath)
+                            {
+                                destPath = $"Inputs.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
+                                break;
+                            }
+                        }
+                    }
+
+                    // 2. Resolve SOURCE Terminal (Inputs.Item["GUID"].Value)
+                    // If srcObj is a ToolBlock AND srcPath looks like a simple terminal name
+                    if (srcObj is CogToolBlock srcBlock)
+                    {
+                        foreach (CogToolBlockTerminal term in srcBlock.Inputs)
+                        {
+                            if (term.Name == srcPath)
+                            {
+                                srcPath = $"Inputs.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
+                                break;
+                            }
+                        }
+                    }
 
                     // =========================================================
 
@@ -400,6 +430,64 @@ namespace VppDriver
                 catch (Exception ex) { return $"Error removing job: {ex.Message}"; }
             }
             return $"Error: Container '{parentName}' type '{container.GetType().Name}' is not a CogToolCollection or CogJobManager.";
+        }
+
+        static string RemoveDataBinding(string parentName, JArray args)
+        {
+            if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
+
+            if (container is CogDataBindingsCollection bindings)
+            {
+                // Support clearing all bindings
+                if (args != null && args.Count == 1 && args[0].ToString().Equals("CLEAR", StringComparison.OrdinalIgnoreCase))
+                {
+                    bindings.Clear();
+                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    return $"Success: Cleared all bindings from '{parentName}'.";
+                }
+
+                if (args == null || args.Count < 2)
+                    return "Error: RemoveBinding requires 2 arguments (DestObjName, DestPath) or 1 argument 'CLEAR'.";
+
+                try
+                {
+                    string destNameOrRef = args[0].ToString();
+                    object destObj = SmartParseValue(typeof(object), destNameOrRef);
+                    if (destObj is string)
+                    {
+                        object potentialTool = FindToolByName(destNameOrRef);
+                        if (potentialTool != null) destObj = potentialTool;
+                    }
+
+                    string destPath = args[1].ToString();
+
+                    CogDataBinding toRemove = null;
+                    foreach (CogDataBinding b in bindings)
+                    {
+                        if (b.Destination == destObj && b.DestinationPath == destPath)
+                        {
+                            toRemove = b;
+                            break;
+                        }
+                    }
+
+                    if (toRemove != null)
+                    {
+                        bindings.Remove(toRemove);
+                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                        return $"Success: Removed Binding for '{destNameOrRef}.{destPath}' from '{parentName}'.";
+                    }
+                    else
+                    {
+                        return $"Warning: No binding found for '{destNameOrRef}.{destPath}' in '{parentName}'.";
+                    }
+                }
+                catch (Exception ex)
+                {
+                    return $"Error removing binding: {ex.Message}";
+                }
+            }
+            return $"Error: Container type '{container.GetType().Name}' is not CogDataBindingsCollection.";
         }
 
         static string InvokeMethod(string toolName, string path, string methodName, JArray args)
