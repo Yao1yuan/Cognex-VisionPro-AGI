@@ -107,20 +107,16 @@ namespace VppDriver
                 new { name = "vpp_extract_script", description = "Extract C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_inject_script", description = "Inject C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
                 
-                // --- 拆分后的创建指令 ---
                 new { name = "vpp_add_tool", description = "Create standard tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_type" } } },
                 new { name = "vpp_add_terminal", description = "Create Terminal.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 1 arg: DataType string" } }, required = new[] { "parent_name", "tool_type", "args" } } },
-                new { name = "vpp_add_binding", description = "Create DataBinding.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Must be exactly 4 args: [SourceObj, SourcePath, DestObj, DestPath]" } }, required = new[] { "parent_name", "args" } } },
+                new { name = "vpp_add_binding", description = "Create DataBinding.", inputSchema = new { type = "object", properties = new { target_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Must be exactly 4 args: [SourceObj, SourcePath, DestObj, DestPath]" } }, required = new[] { "target_name", "args" } } },
                 new { name = "vpp_add_item", description = "Add generic item.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, args = new { type = "array", items = new { type = "string" } } }, required = new[] { "parent_name", "tool_type" } } },
                 
-                // --- 新增：运行工具 ---
                 new { name = "vpp_run_tool", description = "Run a specific tool.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
 
-                // --- 新增：删除功能 ---
                 new { name = "vpp_remove_tool", description = "Remove a tool by name.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_name" } } },
                 new { name = "vpp_remove_binding", description = "Remove DataBinding.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 2 args: [DestObjName, DestPath]" } }, required = new[] { "parent_name", "args" } } },
 
-                // --- 新增：调用方法 ---
                 new { name = "vpp_invoke_method", description = "Invoke a method on a tool or property.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string", description = "Path to the object (e.g. '.', 'RunParams', 'Results')" }, method_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Method arguments" } }, required = new[] { "tool_name", "path", "method_name" } } }
             };
         }
@@ -153,7 +149,7 @@ namespace VppDriver
                     // --- 路由到分离的创建函数 ---
                     case "vpp_add_tool": output = CreateStandardTool(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString()); break;
                     case "vpp_add_terminal": output = CreateTerminal(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString(), args?["args"] as JArray); break;
-                    case "vpp_add_binding": output = CreateDataBinding(args?["parent_name"]?.ToString(), args?["args"] as JArray); break;
+                    case "vpp_add_binding": output = CreateDataBinding(args?["target_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_add_item": output = AddGenericItem(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_run_tool": output = HandleRunTool(args?["tool_name"]?.ToString()); break;
                     case "vpp_remove_tool": output = RemoveTool(args?["parent_name"]?.ToString(), args?["tool_name"]?.ToString()); break;
@@ -886,7 +882,31 @@ namespace VppDriver
         {
             msg = "";
             var s = GetScriptSupport(host);
-            if (s == null) { msg = "No CogScriptSupport found on this host."; return false; }
+
+            // Auto-initialize script support if it's currently null
+            if (s == null)
+            {
+                // We use the base internal script support class with an empty reference list
+                s = new Cognex.VisionPro.Implementation.Internal.CogScriptSupport(
+                    "",
+                    new System.Collections.ArrayList(),
+                    Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp
+                );
+
+                if (host is CogToolBlock tb) tb.Script = s;
+                else if (host is CogToolGroup tg) tg.Script = s;
+                else if (host is CogJob j)
+                {
+                    if (j.VisionTool is CogToolGroup jtg) jtg.Script = s;
+                    else { j.JobScript = s; }
+                }
+
+                if (s == null)
+                {
+                    msg = "No CogScriptSupport found and could not auto-initialize for this host type.";
+                    return false;
+                }
+            }
 
             s.Source = code;
             msg = "Injected into Script.Source and saved. (Will compile on next Run)";
