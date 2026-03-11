@@ -81,9 +81,9 @@ This agent runs through **your provided driver**. The following constraints appl
   - creates standard tools in `Tools` collection of Job/ToolGroup/ToolBlock
 - `vpp_add_terminal(parent_name, tool_type, new_tool_name, args)`
   - creates Terminal. `args` requires 1 string element: the DataType string (e.g. `["Cognex.VisionPro.ICogImage"]`).
-- `vpp_add_binding(parent_name, args)`
+- `vpp_add_binding(target_name, args)`
   - creates data bindings (wiring). NO `@` syntax needed.
-  - **CRITICAL**: `parent_name` MUST be the precise path to the `DataBindings` object (e.g., `"CogToolBlock1.DataBindings"` or `"CogJob1.VisionTool.DataBindings"`).
+  - **CRITICAL**: `target_name` MUST be the precise path to the `DataBindings` object **of the destination/target tool** (e.g., `"CogToolBlock1.DataBindings"`, `"CapsuleBlob.DataBindings"`, or `"CogJob1.VisionTool.DataBindings"`). Do NOT point `target_name` to the source tool or the parent block unless the parent block is the actual destination of the binding.
   - `args` MUST be exactly an array of 4 strings: `[SourceObj, SourcePath, DestObj, DestPath]`.
   - For ToolBlock terminal `DestPath`:
     - **Smart Resolver**: simply use the terminal name (e.g., `"InputImage"`). The driver automatically resolves the GUID and type path.
