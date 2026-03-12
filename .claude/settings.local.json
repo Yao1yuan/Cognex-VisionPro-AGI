@@ -4,7 +4,26 @@
       "Bash(copy:*)",
       "mcp__visionpro__vpp_get_property",
       "mcp__visionpro_walkthrough__kb_search",
-      "mcp__visionpro_walkthrough__kb_open"
+      "mcp__visionpro_walkthrough__kb_open",
+      "Bash(pnpm slidev)",
+      "mcp__visionpro__vpp_inject_script",
+      "Bash(python:*)",
+      "Bash(pip install:*)",
+      "mcp__visionpro__vpp_list_tools",
+      "mcp__visionpro__vpp_create_tool",
+      "mcp__visionpro__vpp_add_tool",
+      "mcp__visionpro__vpp_add_terminal",
+      "mcp__visionpro__vpp_run_tool",
+      "mcp__visionpro__vpp_remove_binding",
+      "mcp__visionpro__vpp_add_binding"
+    ]
+  },
+  "hooks": {
+    "PreToolUse": [
+      {
+        "matcher": "Write",
+        "hooks": []
+      }
     ]
   }
 }

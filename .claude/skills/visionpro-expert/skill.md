@@ -50,14 +50,22 @@ Then wait for explicit user approval.
 This agent runs through **your provided driver**. The following constraints apply:
 
 - **Script injection target**: driver reads/writes `CogScriptSupport.Source` only.
-- **No automatic compile currently**: in your driver `TrySetScriptCode(...)` does **not** call `Compile()` yet.  
-  Therefore injection may persist but still leave compile errors until the environment compiles later.
+- **Automatic compile is active**: The driver proactively triggers compilation using `TempCompile()` after injection and returns the real-time compilation status.
+  Therefore, injected errors are immediately surfaced.
 - **Tool cache**: driver resolves tools by `Name` from `toolCache`. Prefer using exact names returned by `vpp_list_tools()`.
 
 ### 1.6 Input Image Acquisition Strategy (CRITICAL)
 - **THE ANTI-PATTERN**: NEVER attempt to directly access an `Image Source` tool (e.g., `CogInputImageTool`) from within a script via direct type casting.
 - **REASON**: The script's compiler sandbox does not have a reference to the assembly defining `CogInputImageTool`. All direct type casting attempts will fail at compile time. This has been **experimentally verified**.
 - **THE CORRECT PATTERN**: The script MUST obtain its input image from the **first standard processing tool** in the chain that receives the image (e.g., `CogBlobTool`, `CogPMAlignTool`). The VPP's data binding engine guarantees the image is already present in that tool's `.InputImage` property before the script executes. This is the simplest, fastest, and only reliable method.
+
+### 1.7 "Pins" vs DataBinding (Concept Mapping)
+- **QuickBuild UI Illusion**: In the UI, users "Add Input" to create pins.
+- **API Reality**: Standard tools (Blob, PMAlign, etc.) **DO NOT HAVE TERMINALS**. Their "pins" are simply fixed properties (e.g., `InputImage`).
+- **ToolBlocks**: ToolBlocks *DO* have terminals in `Inputs` collection. You MUST bind to the ToolBlock's `DataBindings` collection, NOT the Job's.
+  - **CORRECT**: `vpp_add_binding("MyToolBlock.DataBindings", ...)`
+  - **WRONG**: `vpp_add_binding("CogJob1.VisionTool.DataBindings", ...)` (unless you specifically mean to bind the Job's internal tool group inputs)
+- **Action**: NEVER try to `vpp_add_terminal` or `add_item` on a standard tool. Instead, use `vpp_add_binding` to link a source to the destination property. The "pin" will automatically appear in the UI when the VPP is reloaded.
 
 ---
 
@@ -73,21 +81,28 @@ This agent runs through **your provided driver**. The following constraints appl
   - creates standard tools in `Tools` collection of Job/ToolGroup/ToolBlock
 - `vpp_add_terminal(parent_name, tool_type, new_tool_name, args)`
   - creates Terminal. `args` requires 1 string element: the DataType string (e.g. `["Cognex.VisionPro.ICogImage"]`).
-- `vpp_add_binding(parent_name, args)`
+- `vpp_add_binding(target_name, args)`
   - creates data bindings (wiring). NO `@` syntax needed.
-  - **CRITICAL**: `parent_name` MUST be the precise path to the `DataBindings` object (e.g., `"CogToolBlock1.DataBindings"` or `"CogJob1.VisionTool.DataBindings"`).
+  - **CRITICAL**: `target_name` MUST be the precise path to the `DataBindings` object **of the destination/target tool** (e.g., `"CogToolBlock1.DataBindings"`, `"CapsuleBlob.DataBindings"`, or `"CogJob1.VisionTool.DataBindings"`). Do NOT point `target_name` to the source tool or the parent block unless the parent block is the actual destination of the binding.
   - `args` MUST be exactly an array of 4 strings: `[SourceObj, SourcePath, DestObj, DestPath]`.
-  - For ToolBlock terminal `DestPath`, MUST use exact pattern: `"Inputs.Item[\"<GUID>\"].Value.(<ExplicitType>)"`.
+  - For ToolBlock terminal `DestPath`:
+    - **Smart Resolver**: simply use the terminal name (e.g., `"InputImage"`). The driver automatically resolves the GUID and type path.
+    - Example: `["Image Source", "InputImage", "MyBlock", "InputImage"]`.
+  - **WARNING**: Do NOT bind to `CogJob` (which has no inputs). Bind to `ToolBlock` or `ToolGroup` inside the Job.
 - `vpp_add_item(parent_name, tool_type, args)`
   - adds generic items to collections.
 - `vpp_run_tool(tool_name)`
   - executes a specific tool and returns its RunStatus.
 - `vpp_remove_tool(parent_name, tool_name)`
   - removes a specified tool from its parent collection (e.g. from a ToolBlock/ToolGroup's Tools, or a Job from a JobManager).
+- `vpp_remove_binding(parent_name, args)`
+  - removes a binding from a CogDataBindingsCollection.
+  - `args=["DestObjName", "DestPath"]` to remove a specific binding.
+  - `args=["CLEAR"]` to remove ALL bindings in the collection.
 - `vpp_invoke_method(tool_name, path, method_name, args)`
   - invokes a specific method on an object. Use `path="."` for methods on the root object. `args` is an array of string parameters.
 - `vpp_extract_script(tool_name)`
-  - returns `CogScriptSupport.Source` when available
+  - returns `CogScriptSupport.Source` when available, along with its current compilation status and any compilation errors.
 - `vpp_inject_script(tool_name, code)`
   - writes to `CogScriptSupport.Source` and saves `.vpp`
 
@@ -180,8 +195,10 @@ Clarify the user’s intent and decide the next SOP.
 
 4. Wire / Bind
    - Prefer `vpp_add_binding("parent_name.DataBindings", ["SourceObj", "SourcePath", "DestObj", "DestPath"])`
-   - Example for ToolBlock target: `["CogIPOneImageTool1", "OutputImage", "CogToolBlock1", "Inputs.Item[\"<GUID>\"].Value.(Cognex.VisionPro.ICogImage)"]`
-
+   - **CRITICAL TRAP**: `CogInputImageTool` (Image Source) **DOES NOT HAVE** an `OutputImage` property. Its output property is named `InputImage`.
+     - ❌ WRONG: Source=`Image Source`, Path=`OutputImage`
+     - ✅ CORRECT: Source=`Image Source`, Path=`InputImage`
+   - Example for ToolBlock target: `["CogIPOneImageTool1", "OutputImage", "CogToolBlock1", "InputImage"]` 
 5. Configure parameters
    - `vpp_get_property(tool, "RunParams")`
    - `vpp_set_property(...)`
@@ -220,12 +237,13 @@ Clarify the user’s intent and decide the next SOP.
 3. Inject:
    - `vpp_inject_script(tool_name, code)`
 4. Validate:
-   - Immediately read `vpp_get_property("<job/toolgroup>", "VisionTool.ScriptError")` (or tool’s `ScriptError`)
+   - Check the message returned by `vpp_inject_script`. It will tell you if compilation succeeded or failed, and provide the specific `error CS...` message if it failed.
+   - You can also re-run `vpp_extract_script` to check the `// === COMPILE STATUS: ===` header at the top of the script.
    - If errors exist: stop and fix using `doc_type="api"` KB; do not guess.
 
 **Important:**
-- Your driver currently injects `Script.Source` and saves; it does not compile automatically.  
-  Treat `ScriptError`/runtime compile feedback as required validation signals.
+- Your driver currently injects `Script.Source` and saves, and will also proactively compile it using `TempCompile()`.
+- Treat the compilation output returned by `vpp_inject_script` or `vpp_extract_script` as required validation signals.
 
 ---
 
@@ -261,6 +279,7 @@ Mandatory:
 
 ### 5.1 "Path not found"
 - You guessed.
+- **Specific Trap**: `OutputImage` on `CogInputImageTool`? -> It doesn't exist. Use `InputImage`.
 - Do: `vpp_get_property(parent, ".")`, locate the actual property, retry.
 
 ### 5.2 Script compile errors
