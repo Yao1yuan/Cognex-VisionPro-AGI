@@ -15,7 +15,8 @@
       "mcp__visionpro__vpp_add_terminal",
       "mcp__visionpro__vpp_run_tool",
       "mcp__visionpro__vpp_remove_binding",
-      "mcp__visionpro__vpp_add_binding"
+      "mcp__visionpro__vpp_add_binding",
+      "mcp__visionpro__kb_search"
     ]
   },
   "hooks": {
