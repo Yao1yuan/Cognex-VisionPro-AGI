@@ -8,6 +8,7 @@ using Newtonsoft.Json.Linq;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using Microsoft.Data.Sqlite; // 需要通过 NuGet 安装 System.Data.SQLite.Core
 using System.IO;
 using System.Linq;
 using System.Reflection;
@@ -31,9 +32,26 @@ namespace VppDriver
         private static string vppPath;
         private static TextWriter _claudeChannel;
 
+        // --- 新增：知识库数据库路径 ---
         [STAThread]
         static void Main(string[] args)
         {
+            // 在 Main 函数的最上方添加
+            SQLitePCL.Batteries.Init();
+
+            try
+            {
+                using (var conn = new SqliteConnection($"Data Source={DbPath}"))
+                {
+                    conn.Open();
+                    // ... 
+                }
+            }
+            catch (Exception ex)
+            {
+                Log($"[SQLite Error] {ex.Message}");
+                if (ex.InnerException != null) Log($"[Inner] {ex.InnerException.Message}");
+            }
             _claudeChannel = Console.Out;
             Console.SetOut(Console.Error); // 杂音全部进 Error
             Console.InputEncoding = new UTF8Encoding(false);
@@ -41,6 +59,32 @@ namespace VppDriver
 
             try
             {
+                Log("MCP server starting (stdio)...");
+                Log($"DB: {DbPath}");
+
+                // --- 新增：启动时检查并打印数据库状态 ---
+                if (File.Exists(DbPath))
+                {
+                    try
+                    {
+                        using (var conn = new SqliteConnection($"Data Source={DbPath};"))
+                        {
+                            conn.Open();
+                            using (var cmd = new SqliteCommand("SELECT COUNT(*) FROM chunks;", conn))
+                            {
+                                long count = (long)cmd.ExecuteScalar();
+                                Log($"chunks count = {count}");
+
+                            }
+                        }
+                    }
+                    catch (Exception ex) { Log($"[DB Init Error] {ex.Message}"); }
+                }
+                else
+                {
+                    Log($"[Warning] DB not found: {DbPath}");
+                }
+
                 if (args.Length > 0 && File.Exists(args[0]))
                     LoadVppFile(args[0]);
 
@@ -74,7 +118,7 @@ namespace VppDriver
                             {
                                 protocolVersion = "2024-11-05",
                                 capabilities = new { tools = new { listChanged = true } },
-                                serverInfo = new { name = "visionpro-vpp-driver", version = "9.5.0" }
+                                serverInfo = new { name = "visionpro-vpp-driver-with-kb", version = "9.5.1" }
                             };
                         }
                         else if (request.method == "tools/list") result = new { tools = GetMcpTools() };
@@ -98,7 +142,7 @@ namespace VppDriver
 
         static List<object> GetMcpTools()
         {
-            return new List<object>
+            var tools = new List<object>
             {
                 new { name = "vpp_load_file", description = "Load VPP file.", inputSchema = new { type = "object", properties = new { file_path = new { type = "string" } }, required = new[] { "file_path" } } },
                 new { name = "vpp_list_tools", description = "List all tools.", inputSchema = new { type = "object", properties = new { } } },
@@ -106,23 +150,23 @@ namespace VppDriver
                 new { name = "vpp_set_property", description = "Set property value.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" }, value = new { type = "string" } }, required = new[] { "tool_name", "path", "value" } } },
                 new { name = "vpp_extract_script", description = "Extract C# code and its compilation status.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_inject_script", description = "Inject C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
-                
-                // --- 拆分后的创建指令 ---
+
                 new { name = "vpp_add_tool", description = "Create standard tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_type" } } },
                 new { name = "vpp_add_terminal", description = "Create Terminal.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 1 arg: DataType string" } }, required = new[] { "parent_name", "tool_type", "args" } } },
                 new { name = "vpp_add_binding", description = "Create DataBinding.", inputSchema = new { type = "object", properties = new { target_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Must be exactly 4 args: [SourceObj, SourcePath, DestObj, DestPath]" } }, required = new[] { "target_name", "args" } } },
                 new { name = "vpp_add_item", description = "Add generic item.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, args = new { type = "array", items = new { type = "string" } } }, required = new[] { "parent_name", "tool_type" } } },
-                
-                // --- 新增：运行工具 ---
-                new { name = "vpp_run_tool", description = "Run a specific tool.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
 
-                // --- 新增：删除功能 ---
+                new { name = "vpp_run_tool", description = "Run a specific tool.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_remove_tool", description = "Remove a tool by name.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_name" } } },
                 new { name = "vpp_remove_binding", description = "Remove DataBinding.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 2 args: [DestObjName, DestPath]" } }, required = new[] { "parent_name", "args" } } },
+                new { name = "vpp_invoke_method", description = "Invoke a method on a tool or property.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string", description = "Path to the object (e.g. '.', 'RunParams', 'Results')" }, method_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Method arguments" } }, required = new[] { "tool_name", "path", "method_name" } } },
 
-                // --- 新增：调用方法 ---
-                new { name = "vpp_invoke_method", description = "Invoke a method on a tool or property.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string", description = "Path to the object (e.g. '.', 'RunParams', 'Results')" }, method_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Method arguments" } }, required = new[] { "tool_name", "path", "method_name" } } }
+                // --- 新增：知识库检索工具 ---
+                new { name = "kb_search", description = "Full-text search over KB chunks (SQLite FTS5).", inputSchema = new { type = "object", properties = new { query = new { type = "string" }, limit = new { type = "integer" }, doc_type = new { type = "string", description = "optional filter: 'walkthrough' or 'api'" } }, required = new[] { "query" } } },
+                new { name = "kb_open", description = "Open a chunk by id.", inputSchema = new { type = "object", properties = new { id = new { type = "integer" } }, required = new[] { "id" } } }
             };
+
+            return tools;
         }
 
         static object HandleToolCall(JToken paramsToken)
@@ -135,6 +179,7 @@ namespace VppDriver
             {
                 switch (name)
                 {
+                    // --- VisionPro 工具路由 ---
                     case "vpp_load_file": output = LoadVppFile(args?["file_path"]?.ToString()); break;
                     case "vpp_list_tools": output = toolCache.Count == 0 ? "No tools." : string.Join("\n", toolCache.Select(k => $"- {k.Key} ({k.Value.GetType().Name})")); break;
                     case "vpp_get_property": output = HandleGetSetRequest("get", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), null); break;
@@ -150,7 +195,6 @@ namespace VppDriver
                             break;
                         }
 
-                    // --- 路由到分离的创建函数 ---
                     case "vpp_add_tool": output = CreateStandardTool(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString()); break;
                     case "vpp_add_terminal": output = CreateTerminal(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_add_binding": output = CreateDataBinding(args?["target_name"]?.ToString(), args?["args"] as JArray); break;
@@ -160,18 +204,137 @@ namespace VppDriver
                     case "vpp_remove_binding": output = RemoveDataBinding(args?["parent_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_invoke_method": output = InvokeMethod(args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["method_name"]?.ToString(), args?["args"] as JArray); break;
 
+                    // --- 新增：知识库工具路由 ---
+                    case "kb_search":
+                        {
+                            string query = args?["query"]?.ToString();
+                            int limit = args?["limit"]?.ToObject<int>() ?? 8;
+                            string docType = args?["doc_type"]?.ToString();
+                            var searchResults = HandleKbSearch(query, limit, docType);
+                            output = JsonConvert.SerializeObject(searchResults, Newtonsoft.Json.Formatting.Indented);
+                            break;
+                        }
+                    case "kb_open":
+                        {
+                            int id = args?["id"]?.ToObject<int>() ?? 0;
+                            var openResult = HandleKbOpen(id);
+                            output = JsonConvert.SerializeObject(openResult, Newtonsoft.Json.Formatting.Indented);
+                            break;
+                        }
+
                     default: output = "Unknown tool."; isErr = true; break;
                 }
 
-                if (output.StartsWith("Error")) isErr = true;
+                if (output.StartsWith("Error") || output.Contains("\"error\":")) isErr = true;
             }
             catch (Exception ex) { output = ex.Message; isErr = true; }
             return new { content = new[] { new { type = "text", text = output } }, isError = isErr };
         }
 
         // =========================================================================
-        // --- 下面是严格还原你原代码逻辑的创建函数 ---
+        // --- 新增：知识库操作实现 (SQLite FTS5) ---
         // =========================================================================
+        // 确保 C# 连接的是你 Python 生成的那个正确的 DB！
+        private static string DbPath => Environment.GetEnvironmentVariable("VPRO_KB_DB") ?? @"C:\VPro\visionpro_all.db";
+
+        static object HandleKbSearch(string query, int limit, string docType)
+        {
+            if (string.IsNullOrWhiteSpace(query)) return new object[0];
+            var results = new List<object>();
+
+            try
+            {
+                using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath}"))
+                {
+                    conn.Open();
+                    // 直接复制你 Python 里的完美 SQL！
+                    string sql = @"
+                SELECT
+                  c.id AS id,
+                  c.doc_type AS doc_type,
+                  c.doc_title AS doc_title,
+                  c.section_title AS section_title,
+                  c.source_path AS source_path,
+                  c.anchor AS anchor,
+                  bm25(chunks_fts) AS score,
+                  snippet(chunks_fts, 3, '[', ']', ' … ', 18) AS snippet
+                FROM chunks_fts
+                JOIN chunks c ON c.id = chunks_fts.rowid
+                WHERE chunks_fts MATCH @query
+                  AND (@docType IS NULL OR c.doc_type = @docType)
+                ORDER BY score
+                LIMIT @limit;";
+
+                    using (var cmd = new Microsoft.Data.Sqlite.SqliteCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@query", query);
+                        cmd.Parameters.AddWithValue("@docType", string.IsNullOrEmpty(docType) ? (object)DBNull.Value : docType);
+                        cmd.Parameters.AddWithValue("@limit", limit > 0 ? limit : 8);
+
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            while (reader.Read())
+                            {
+                                // 因为明确了列存在，我们直接用 GetOrdinal 安全获取索引再取值，彻底干掉越界错误
+                                results.Add(new
+                                {
+                                    id = reader.GetInt64(reader.GetOrdinal("id")),
+                                    doc_type = reader.GetString(reader.GetOrdinal("doc_type")),
+                                    score = reader.GetDouble(reader.GetOrdinal("score")),
+                                    doc_title = reader.GetString(reader.GetOrdinal("doc_title")),
+                                    section_title = reader.IsDBNull(reader.GetOrdinal("section_title")) ? "" : reader.GetString(reader.GetOrdinal("section_title")),
+                                    snippet = reader.GetString(reader.GetOrdinal("snippet")),
+                                    source_path = reader.GetString(reader.GetOrdinal("source_path")),
+                                    anchor = reader.IsDBNull(reader.GetOrdinal("anchor")) ? "" : reader.GetString(reader.GetOrdinal("anchor"))
+                                });
+                            }
+                        }
+                    }
+                }
+                return results;
+            }
+            catch (Exception ex) { return new { error = $"KB Search Error: {ex.Message}" }; }
+        }
+
+        static object HandleKbOpen(int id)
+        {
+            try
+            {
+                using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath}"))
+                {
+                    conn.Open();
+                    // 完美复刻你的 Python 逻辑
+                    string sql = @"
+                SELECT id, doc_type, doc_title, section_title, breadcrumbs, source_path, anchor, content
+                FROM chunks
+                WHERE id = @id;";
+
+                    using (var cmd = new Microsoft.Data.Sqlite.SqliteCommand(sql, conn))
+                    {
+                        cmd.Parameters.AddWithValue("@id", id);
+                        using (var reader = cmd.ExecuteReader())
+                        {
+                            if (reader.Read())
+                            {
+                                return new
+                                {
+                                    id = reader.GetInt64(reader.GetOrdinal("id")),
+                                    doc_type = reader.GetString(reader.GetOrdinal("doc_type")),
+                                    doc_title = reader.GetString(reader.GetOrdinal("doc_title")),
+                                    section_title = reader.IsDBNull(reader.GetOrdinal("section_title")) ? "" : reader.GetString(reader.GetOrdinal("section_title")),
+                                    breadcrumbs = reader.IsDBNull(reader.GetOrdinal("breadcrumbs")) ? "" : reader.GetString(reader.GetOrdinal("breadcrumbs")),
+                                    source_path = reader.GetString(reader.GetOrdinal("source_path")),
+                                    anchor = reader.IsDBNull(reader.GetOrdinal("anchor")) ? "" : reader.GetString(reader.GetOrdinal("anchor")),
+                                    content = reader.GetString(reader.GetOrdinal("content"))
+                                };
+                            }
+                        }
+                    }
+                }
+                return new { error = $"chunk id not found: {id}" };
+            }
+            catch (Exception ex) { return new { error = $"KB Open Error: {ex.Message}" }; }
+        }
 
         static string CreateDataBinding(string parentName, JArray constructorArgs)
         {
