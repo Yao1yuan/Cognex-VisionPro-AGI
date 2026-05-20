@@ -3,17 +3,19 @@ using Cognex.VisionPro.Implementation.Internal;
 using Cognex.VisionPro.QuickBuild;
 using Cognex.VisionPro.ToolBlock;
 using Cognex.VisionPro.ToolGroup;
+using Microsoft.Data.Sqlite; // 需要通过 NuGet 安装 System.Data.SQLite.Core
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections;
 using System.Collections.Generic;
-using Microsoft.Data.Sqlite; // 需要通过 NuGet 安装 System.Data.SQLite.Core
 using System.IO;
 using System.Linq;
 using System.Reflection;
+using System.Security.Cryptography;
 using System.Text;
-
+using System.Management; // 读取硬件信息
+using System.Security.Cryptography; // 加密算法
 namespace VppDriver
 {
     public class JsonRpcRequest
@@ -26,11 +28,63 @@ namespace VppDriver
 
     class Program
     {
+        private const string SECRET_SALT = "VPro_Expert_Secret_2026_TopLevel!";
+        private static string _machineCode = "";
+        private static bool _isLicensed = false;
+
         private static readonly Dictionary<string, object> toolCache = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<Type, PropertyInfo[]> typePropertiesCache = new Dictionary<Type, PropertyInfo[]>();
         private static object vppObject;
         private static string vppPath;
         private static TextWriter _claudeChannel;
+
+        // 数据库路径：优先取环境变量，否则默认找程序同目录下的 visionpro_all.db
+
+        // ================= 授权验证逻辑 =================
+        private static string GetMachineCode()
+        {
+            try
+            {
+                string cpuInfo = "", boardInfo = "";
+                using (ManagementClass mc = new ManagementClass("win32_processor"))
+                {
+                    foreach (ManagementObject mo in mc.GetInstances()) { cpuInfo = mo.Properties["ProcessorId"]?.Value?.ToString(); break; }
+                }
+                using (ManagementClass mc = new ManagementClass("win32_baseboard"))
+                {
+                    foreach (ManagementObject mo in mc.GetInstances()) { boardInfo = mo.Properties["SerialNumber"]?.Value?.ToString(); break; }
+                }
+
+                // 如果抓不到硬件信息，用电脑名兜底
+                if (string.IsNullOrEmpty(cpuInfo) && string.IsNullOrEmpty(boardInfo))
+                    cpuInfo = Environment.MachineName;
+
+                using (MD5 md5 = MD5.Create())
+                {
+                    byte[] hash = md5.ComputeHash(Encoding.UTF8.GetBytes(cpuInfo + boardInfo));
+                    return BitConverter.ToString(hash).Replace("-", "").Substring(0, 16);
+                }
+            }
+            catch { return "ERR-" + Environment.MachineName; }
+        }
+
+        private static bool CheckLicense()
+        {
+            string licPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "license.key");
+            if (!File.Exists(licPath)) return false;
+
+            try
+            {
+                string userKey = File.ReadAllText(licPath).Trim();
+                using (SHA256 sha = SHA256.Create())
+                {
+                    byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(_machineCode + SECRET_SALT));
+                    string expectedKey = BitConverter.ToString(hash).Replace("-", "");
+                    return userKey.Equals(expectedKey, StringComparison.OrdinalIgnoreCase);
+                }
+            }
+            catch { return false; }
+        }
 
         // --- 新增：知识库数据库路径 ---
         [STAThread]
@@ -53,40 +107,22 @@ namespace VppDriver
                 if (ex.InnerException != null) Log($"[Inner] {ex.InnerException.Message}");
             }
             _claudeChannel = Console.Out;
-            Console.SetOut(Console.Error); // 杂音全部进 Error
+            Console.SetOut(Console.Error);
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
 
             try
             {
+                // 初始化机器码与授权状态
+                _machineCode = GetMachineCode();
+                _isLicensed = CheckLicense();
+
                 Log("MCP server starting (stdio)...");
-                Log($"DB: {DbPath}");
+                Log($"DB Path: {DbPath}");
+                if (_isLicensed) Log("[License] Activated.");
+                else Log($"[License] Unlicensed! MachineCode: {_machineCode}");
 
-                // --- 新增：启动时检查并打印数据库状态 ---
-                if (File.Exists(DbPath))
-                {
-                    try
-                    {
-                        using (var conn = new SqliteConnection($"Data Source={DbPath};"))
-                        {
-                            conn.Open();
-                            using (var cmd = new SqliteCommand("SELECT COUNT(*) FROM chunks;", conn))
-                            {
-                                long count = (long)cmd.ExecuteScalar();
-                                Log($"chunks count = {count}");
-
-                            }
-                        }
-                    }
-                    catch (Exception ex) { Log($"[DB Init Error] {ex.Message}"); }
-                }
-                else
-                {
-                    Log($"[Warning] DB not found: {DbPath}");
-                }
-
-                if (args.Length > 0 && File.Exists(args[0]))
-                    LoadVppFile(args[0]);
+                if (args.Length > 0 && File.Exists(args[0])) LoadVppFile(args[0]);
 
                 RunMcpLoop();
             }
@@ -171,8 +207,18 @@ namespace VppDriver
 
         static object HandleToolCall(JToken paramsToken)
         {
+
             string name = paramsToken["name"]?.ToString();
             JObject args = paramsToken["arguments"] as JObject;
+            // 每次调用工具时，实时检查是否放了激活文件（支持热激活）
+            if (!_isLicensed) _isLicensed = CheckLicense();
+
+            // 【核心拦截】未授权直接打回，让 Claude 输出激活提示
+            if (!_isLicensed)
+            {
+                string msg = $"【软件未授权】\n本机机器码: {_machineCode}\n请联系作者获取激活码。\n获取后请在程序同级目录新建 license.key 文件并粘贴激活码，随后重试。";
+                return new { content = new[] { new { type = "text", text = msg } }, isError = true };
+            }
             string output = "";
             bool isErr = false;
             try
@@ -1057,16 +1103,15 @@ namespace VppDriver
             string compilationErrors = null;
             try
             {
-                // Force compilation logic to reflect changes immediately
                 if (host != null)
                 {
-                    var method = host.GetType().GetMethod("ScriptRefeshRequested", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                    // 同步修复这里的拼写错误
+                    var method = host.GetType().GetMethod("ScriptRefreshRequested", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
                     if (method != null)
                     {
                         try { method.Invoke(host, new object[] { host, EventArgs.Empty }); } catch { }
                     }
 
-                    // Check for ScriptError property
                     var errProp = host.GetType().GetProperty("ScriptError", BindingFlags.Instance | BindingFlags.Public);
                     if (errProp != null)
                     {
@@ -1074,11 +1119,8 @@ namespace VppDriver
                         if (errVal != null && !string.IsNullOrWhiteSpace(errVal.ToString()))
                         {
                             string errStr = errVal.ToString();
-                            // VisionPro puts generic referenced assembly info in ScriptError even when it compiles fine.
-                            // Real compilation errors usually contain "error CS" or don't just list assemblies.
                             bool hasRealErrors = errStr.Contains("error CS") || errStr.Contains("Exception") || errStr.Contains("Failed");
 
-                            // Let's also do a proactive TempCompile to be doubly sure, which returns true on success
                             bool tempCompileResult = false;
                             if (s != null)
                             {
@@ -1103,31 +1145,14 @@ namespace VppDriver
             msg = "";
             var s = GetScriptSupport(host);
 
-            // Auto-initialize script support if it's currently null
+            // 1. 自动初始化脚本支持 (如果为空)
             if (s == null)
             {
                 try
                 {
-                    // Call the official VisionPro API to create a valid script environment
-                    // This initializes proper assembly references instead of an empty base object
-                    if (host is CogToolBlock tb)
-                    {
-                        tb.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp);
-                        s = tb.Script;
-                    }
-                    else if (host is CogToolGroup tg)
-                    {
-                        tg.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp);
-                        s = tg.Script;
-                    }
-                    else if (host is CogJob j)
-                    {
-                        if (j.VisionTool is CogToolGroup jtg)
-                        {
-                            jtg.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp);
-                            s = jtg.Script;
-                        }
-                    }
+                    if (host is CogToolBlock tb) { tb.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp); s = tb.Script; }
+                    else if (host is CogToolGroup tg) { tg.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp); s = tg.Script; }
+                    else if (host is CogJob j && j.VisionTool is CogToolGroup jtg) { jtg.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp); s = jtg.Script; }
                 }
                 catch (Exception ex)
                 {
@@ -1142,20 +1167,56 @@ namespace VppDriver
                 }
             }
 
-            s.Source = code;
+            // 2. 安全赋值源码（移除废弃的 string.Copy）
+            s.Source = code ?? "";
 
+            // 3. 强制触发内部属性的 Setter（在某些 VPro 版本中，这是触发重新编译的必要条件）
+            if (host is CogToolBlock tBlock) tBlock.Script = s;
+            else if (host is CogToolGroup tGroup) tGroup.Script = s;
+
+            // 4. 通知 VisionPro 引擎并强制编译
+            if (host != null)
+            {
+                // 修复拼写错误：Refesh -> Refresh
+                var refreshMethod = host.GetType().GetMethod("ScriptRefreshRequested", BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                if (refreshMethod != null)
+                {
+                    try { refreshMethod.Invoke(host, new object[] { host, EventArgs.Empty }); } catch { }
+                }
+
+                // 遍历所有可能的 VPro 内部编译方法名，确保涵盖不同版本
+                string[] compileMethodNames = { "CompileScript", "BuildScript", "Compile" };
+                foreach (var mName in compileMethodNames)
+                {
+                    var compileMethod = host.GetType().GetMethod(mName, BindingFlags.Instance | BindingFlags.NonPublic | BindingFlags.Public);
+                    if (compileMethod != null)
+                    {
+                        try { compileMethod.Invoke(host, compileMethod.GetParameters().Length == 1 ? new object[] { true } : null); } catch { }
+                    }
+                }
+            }
+
+            // 直接调用 ScriptSupport 自身的 Compile 生成实际运行的程序集
+            try
+            {
+                var sCompile = s.GetType().GetMethod("Compile", BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
+                if (sCompile != null) sCompile.Invoke(s, null);
+            }
+            catch { }
+
+            // 5. 检查最终编译状态
             string compilationErrors = CheckScriptCompilation(host, s);
 
             if (!string.IsNullOrEmpty(compilationErrors))
             {
                 msg = $"Injected into Script.Source and saved, but COMPILATION FAILED:\n{compilationErrors}";
+                return false;
             }
             else
             {
-                msg = "Success & Saved. Injected into Script.Source and compiled with no errors.";
+                msg = "Success & Saved. Injected into Script.Source and compiled into active assembly with no errors.";
+                return true;
             }
-
-            return true;
         }
 
         static object FindToolByName(string name) => (name != null && toolCache.TryGetValue(name, out object t)) ? t : null;
