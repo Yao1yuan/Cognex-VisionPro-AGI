@@ -67,6 +67,13 @@ This agent runs through **your provided driver**. The following constraints appl
   - **WRONG**: `vpp_add_binding("CogJob1.VisionTool.DataBindings", ...)` (unless you specifically mean to bind the Job's internal tool group inputs)
 - **Action**: NEVER try to `vpp_add_terminal` or `add_item` on a standard tool. Instead, use `vpp_add_binding` to link a source to the destination property. The "pin" will automatically appear in the UI when the VPP is reloaded.
 
+### 1.8 Mandatory Post-Modification Verification
+After you inject a script or finish a whole part of process task, you MUST:
+1. Reload the `.vpp` file if required to clear bad state (e.g., using `vpp_load_file`).
+2. Run the modified tool or the root job using `vpp_run_tool`.
+3. Inspect the `RunStatus` and relevant output properties using `vpp_get_property` to ensure no runtime errors occurred.
+4. Report the exact runtime result and outputs back to the user to prove your changes work.
+
 ---
 
 ## 🧰 2) Available MCP Tools (Driver + KB)
