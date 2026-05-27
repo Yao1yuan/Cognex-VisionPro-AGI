@@ -19,3 +19,6 @@ venv/
 
 VppDriver/Debug/
 .claude/
+
+# 独立子仓库（自己 git init）
+VppEasyBuilder/
