@@ -1,4 +1,4 @@
-using Cognex.VisionPro;
+﻿using Cognex.VisionPro;
 using Cognex.VisionPro.Implementation.Internal;
 using Cognex.VisionPro.QuickBuild;
 using Cognex.VisionPro.ToolBlock;
@@ -34,6 +34,63 @@ namespace VppDriver
 
         private static readonly Dictionary<string, object> toolCache = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
         private static readonly Dictionary<Type, PropertyInfo[]> typePropertiesCache = new Dictionary<Type, PropertyInfo[]>();
+
+        // KB-verified ShortName -> FullName table (拒绝拼名失败)
+        private static readonly Dictionary<string, string> KnownTypes = new Dictionary<string, string>(StringComparer.OrdinalIgnoreCase)
+        {
+            // Container tools (no "Tool" suffix - 启发式必然拼错)
+            { "CogToolBlock",            "Cognex.VisionPro.ToolBlock.CogToolBlock" },
+            { "CogToolGroup",            "Cognex.VisionPro.ToolGroup.CogToolGroup" },
+            { "CogJob",                  "Cognex.VisionPro.QuickBuild.CogJob" },
+            { "CogJobManager",           "Cognex.VisionPro.QuickBuild.CogJobManager" },
+
+            // Standard processing tools (启发式可能拼对)
+            { "CogBlobTool",             "Cognex.VisionPro.Blob.CogBlobTool" },
+            { "CogPMAlignTool",          "Cognex.VisionPro.PMAlign.CogPMAlignTool" },
+            { "CogCaliperTool",          "Cognex.VisionPro.Caliper.CogCaliperTool" },
+            { "CogImageFileTool",        "Cognex.VisionPro.ImageFile.CogImageFileTool" },
+            { "CogResultsAnalysisTool",  "Cognex.VisionPro.ResultsAnalysis.CogResultsAnalysisTool" },
+
+            // 启发式会拼错的（namespace ≠ short name 推断）
+            { "CogIPOneImageTool",       "Cognex.VisionPro.ImageProcessing.CogIPOneImageTool" },
+            { "CogHistogramTool",        "Cognex.VisionPro.ImageProcessing.CogHistogramTool" },
+            { "CogPolarUnwrapTool",      "Cognex.VisionPro.ImageProcessing.CogPolarUnwrapTool" },
+            { "CogFixtureTool",          "Cognex.VisionPro.CalibFix.CogFixtureTool" },
+            { "CogCalibCheckerboardTool","Cognex.VisionPro.CalibFix.CogCalibCheckerboardTool" },
+            { "CogDataAnalysisTool",     "Cognex.VisionPro.CogDataAnalysisTool" },
+            { "CogInputImageTool",       "Cognex.VisionPro.QuickBuild.Implementation.Internal.CogInputImageTool" },
+        };
+
+        // 模糊匹配候选（fallback 提示，让 AI 不用 kb_search）
+        private static string TypeCandidatesHint(string shortName)
+        {
+            if (string.IsNullOrWhiteSpace(shortName)) return "";
+            try
+            {
+                var matches = new List<string>();
+                foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
+                {
+                    if (asm.IsDynamic) continue;
+                    if (!asm.FullName.StartsWith("Cognex", StringComparison.OrdinalIgnoreCase)) continue;
+                    Type[] types;
+                    try { types = asm.GetTypes(); } catch { continue; }
+                    foreach (var t in types)
+                    {
+                        if (!t.IsClass || t.IsAbstract) continue;
+                        if (t.Name.Equals(shortName, StringComparison.OrdinalIgnoreCase) ||
+                            t.Name.IndexOf(shortName, StringComparison.OrdinalIgnoreCase) >= 0 ||
+                            shortName.IndexOf(t.Name, StringComparison.OrdinalIgnoreCase) >= 0)
+                        {
+                            matches.Add(t.FullName);
+                        }
+                    }
+                }
+                if (matches.Count == 0) return "";
+                var top = matches.Distinct().Take(5);
+                return $" Candidates: [{string.Join(", ", top)}]";
+            }
+            catch { return ""; }
+        }
         private static object vppObject;
         private static string vppPath;
         private static TextWriter _claudeChannel;
@@ -227,14 +284,27 @@ namespace VppDriver
                 {
                     // --- VisionPro 工具路由 ---
                     case "vpp_load_file": output = LoadVppFile(args?["file_path"]?.ToString()); break;
-                    case "vpp_list_tools": output = toolCache.Count == 0 ? "No tools." : string.Join("\n", toolCache.Select(k => $"- {k.Key} ({k.Value.GetType().Name})")); break;
+                    case "vpp_list_tools":
+                        if (toolCache.Count == 0) { output = "No tools loaded. Call vpp_load_file first."; }
+                        else
+                        {
+                            var listing = toolCache.Select(kv => new
+                            {
+                                key = kv.Key,
+                                type = kv.Value.GetType().Name,
+                                is_root = ReferenceEquals(kv.Value, vppObject),
+                                original_name = TryGetOriginalName(kv.Value)
+                            }).ToList();
+                            output = JsonConvert.SerializeObject(listing, Newtonsoft.Json.Formatting.Indented);
+                        }
+                        break;
                     case "vpp_get_property": output = HandleGetSetRequest("get", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), null); break;
                     case "vpp_set_property": output = HandleGetSetRequest("set", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["value"]?.ToString()); break;
                     case "vpp_extract_script": output = TryGetScriptCode(FindToolByName(args?["tool_name"]?.ToString())) ?? "No script."; break;
                     case "vpp_inject_script":
                         {
                             var host = FindToolByName(args?["tool_name"]?.ToString());
-                            if (host == null) { output = $"Error: Tool '{args?["tool_name"]}' not found."; isErr = true; break; }
+                            if (host == null) { output = $"Error: Tool '{args?["tool_name"]}' not found.{ToolListHint()}"; isErr = true; break; }
                             bool ok = TrySetScriptCode(host, args?["code"]?.ToString() ?? "", out string msg);
                             if (ok) { CogSerializer.SaveObjectToFile(vppObject, vppPath); output = "Success & Saved. " + msg; }
                             else { output = "Failed. " + msg; isErr = true; }
@@ -480,7 +550,7 @@ namespace VppDriver
             if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
 
             Type toolType = ResolveVisionProType(toolTypeName);
-            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.";
+            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.{TypeCandidatesHint(toolTypeName)}";
 
             if (container is CogToolBlockTerminalCollection termCollection)
             {
@@ -489,7 +559,7 @@ namespace VppDriver
 
                 string dataTypeName = constructorArgs[0].ToString();
                 Type dataType = ResolveVisionProType(dataTypeName);
-                if (dataType == null) return $"Error: Could not resolve terminal data type '{dataTypeName}'.";
+                if (dataType == null) return $"Error: Could not resolve terminal data type '{dataTypeName}'.{TypeCandidatesHint(dataTypeName)}";
 
                 // CogToolBlockTerminal(string name, Type valueType)
                 object terminal = Activator.CreateInstance(toolType, new object[] { newToolName, dataType });
@@ -506,7 +576,7 @@ namespace VppDriver
             if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
 
             Type toolType = ResolveVisionProType(toolTypeName);
-            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.";
+            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.{TypeCandidatesHint(toolTypeName)}";
 
             if (container is CogToolCollection toolCollection)
             {
@@ -531,7 +601,7 @@ namespace VppDriver
             if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
 
             Type toolType = ResolveVisionProType(toolTypeName);
-            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.";
+            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.{TypeCandidatesHint(toolTypeName)}";
 
             MethodInfo addMethod = container.GetType().GetMethod("Add");
             if (addMethod != null)
@@ -585,7 +655,7 @@ namespace VppDriver
         static string HandleRunTool(string name)
         {
             object tool = FindToolByName(name);
-            if (tool == null) return $"Error: Tool '{name}' not found.";
+            if (tool == null) return $"Error: Tool '{name}' not found.{ToolListHint()}";
 
             if (tool is CogJob job)
             {
@@ -610,7 +680,7 @@ namespace VppDriver
             if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
 
             object toolToRemove = FindToolByName(toolName);
-            if (toolToRemove == null) return $"Error: Tool '{toolName}' not found in cache.";
+            if (toolToRemove == null) return $"Error: Tool '{toolName}' not found in cache.{ToolListHint()}";
 
             if (container is CogToolCollection toolCollection)
             {
@@ -704,7 +774,7 @@ namespace VppDriver
             try
             {
                 object tool = FindToolByName(toolName);
-                if (tool == null) return $"Error: Tool '{toolName}' not found.";
+                if (tool == null) return $"Error: Tool '{toolName}' not found.{ToolListHint()}";
 
                 string effectivePath = (path == "." || path == null) ? "" : path;
 
@@ -767,7 +837,7 @@ namespace VppDriver
             }
 
             object rootTool = FindToolByName(rootName);
-            if (rootTool == null) { errorMsg = $"Error: Parent tool '{rootName}' not found."; return false; }
+            if (rootTool == null) { errorMsg = $"Error: Parent tool '{rootName}' not found.{ToolListHint()}"; return false; }
 
             if (string.IsNullOrEmpty(subPath))
             {
@@ -822,12 +892,25 @@ namespace VppDriver
 
         static Type ResolveVisionProType(string toolTypeStr)
         {
+            if (string.IsNullOrWhiteSpace(toolTypeStr)) return null;
+
             string fullTypeName = toolTypeStr;
             if (!fullTypeName.Contains("."))
             {
-                string moduleName = toolTypeStr.Substring(3).Replace("Tool", "");
-                if (toolTypeStr == "CogFixtureTool") moduleName = "CalibFix";
-                fullTypeName = $"Cognex.VisionPro.{moduleName}.{toolTypeStr}";
+                // 1) 优先查 KB-verified 白名单（KnownTypes）
+                if (KnownTypes.TryGetValue(toolTypeStr, out string mapped))
+                {
+                    fullTypeName = mapped;
+                }
+                else
+                {
+                    // 2) 启发式 fallback：Cog{X}Tool -> Cognex.VisionPro.{X}.Cog{X}Tool
+                    string stripped = toolTypeStr.StartsWith("Cog", StringComparison.OrdinalIgnoreCase)
+                        ? toolTypeStr.Substring(3) : toolTypeStr;
+                    string moduleName = stripped.EndsWith("Tool", StringComparison.OrdinalIgnoreCase)
+                        ? stripped.Substring(0, stripped.Length - 4) : stripped;
+                    fullTypeName = $"Cognex.VisionPro.{moduleName}.{toolTypeStr}";
+                }
             }
 
             foreach (var asm in AppDomain.CurrentDomain.GetAssemblies())
@@ -891,7 +974,7 @@ namespace VppDriver
         static string HandleGetSetRequest(string mode, string toolName, string path, string val)
         {
             object tool = FindToolByName(toolName);
-            if (tool == null) return $"Error: Tool '{toolName}' not found.";
+            if (tool == null) return $"Error: Tool '{toolName}' not found.{ToolListHint()}";
 
             string effectivePath = (path == "." || path == null) ? "" : path;
 
@@ -1044,9 +1127,39 @@ namespace VppDriver
                 vppPath = path;
                 toolCache.Clear();
                 Traverse(vppObject, (obj, name) => { if (!toolCache.ContainsKey(name)) toolCache[name] = obj; return false; });
-                return $"Loaded {Path.GetFileName(path)}. {toolCache.Count} tools found.";
+
+                // 给根对象注册 <ROOT> 别名，方便 AI 引用名字为空的顶层 ToolBlock
+                if (vppObject != null && !toolCache.ContainsKey("<ROOT>"))
+                {
+                    toolCache["<ROOT>"] = vppObject;
+                }
+
+                return $"Loaded {Path.GetFileName(path)}. {toolCache.Count} tools found (root accessible as '<ROOT>').";
             }
             catch (Exception ex) { return $"Error: {ex.Message}"; }
+        }
+
+        // 用于 vpp_list_tools 显示原始名（可能为空）
+        static string TryGetOriginalName(object obj)
+        {
+            try
+            {
+                if (obj is ICogTool ct) return ct.Name ?? "";
+                if (obj is CogJob cj) return cj.Name ?? "";
+                var p = obj.GetType().GetProperty("Name");
+                if (p != null) return p.GetValue(obj)?.ToString() ?? "";
+            }
+            catch { }
+            return "";
+        }
+
+        // 错误消息附带当前可用工具列表，让 AI 不用试错
+        static string ToolListHint()
+        {
+            if (toolCache.Count == 0) return " (no tools loaded - call vpp_load_file first)";
+            var keys = toolCache.Keys.Take(12).Select(k => $"'{k}'");
+            string more = toolCache.Count > 12 ? $", +{toolCache.Count - 12} more" : "";
+            return $" Available tools: [{string.Join(", ", keys)}{more}]";
         }
 
         static bool Traverse(object obj, Func<object, string, bool> action)
@@ -1060,6 +1173,18 @@ namespace VppDriver
                 else { var p = obj.GetType().GetProperty("Name"); if (p != null) name = p.GetValue(obj)?.ToString() ?? "Unnamed"; }
             }
             catch { }
+
+            // 空名兜底：用类型名（如 <CogToolBlock>），重名时加序号
+            if (string.IsNullOrWhiteSpace(name) || name == "Unnamed")
+            {
+                string baseName = $"<{obj.GetType().Name}>";
+                name = baseName;
+                int suffix = 1;
+                while (toolCache.ContainsKey(name) && !ReferenceEquals(toolCache[name], obj))
+                {
+                    name = $"{baseName}_{suffix++}";
+                }
+            }
 
             if (action(obj, name)) return true;
 

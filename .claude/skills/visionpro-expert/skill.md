@@ -53,6 +53,11 @@ This agent runs through **your provided driver**. The following constraints appl
 - **Automatic compile is active**: The driver proactively triggers compilation using `TempCompile()` after injection and returns the real-time compilation status.
   Therefore, injected errors are immediately surfaced.
 - **Tool cache**: driver resolves tools by `Name` from `toolCache`. Prefer using exact names returned by `vpp_list_tools()`.
+- **Root tool reference (CRITICAL)**: A `.vpp` file's root object (often a `CogToolBlock`) frequently has `Name = ""`. The driver registers a special alias `<ROOT>` for it. Always use `<ROOT>` when you need to reference the root container.
+  - ✅ CORRECT: `vpp_get_property("<ROOT>", ".")` or `vpp_add_tool("<ROOT>", "CogBlobTool")`
+  - ❌ WRONG: guessing names like `CogToolBlock1`, `test`, `CogJob1`
+- **`vpp_list_tools` returns JSON**: Each entry has `{ key, type, is_root, original_name }`. Use the `key` field for subsequent calls. Tools with empty original names are auto-keyed as `<TypeName>` (e.g. `<CogToolBlock>`).
+- **Error messages include candidates**: If you reference a missing tool, the driver returns `Available tools: [...]`. Read it and pick the right key on the **next** call — do not retry blindly with guessed names.
 
 ### 1.6 Input Image Acquisition Strategy (CRITICAL)
 - **THE ANTI-PATTERN**: NEVER attempt to directly access an `Image Source` tool (e.g., `CogInputImageTool`) from within a script via direct type casting.
