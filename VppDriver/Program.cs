@@ -1,4 +1,4 @@
-﻿using Cognex.VisionPro;
+using Cognex.VisionPro;
 using Cognex.VisionPro.Implementation.Internal;
 using Cognex.VisionPro.QuickBuild;
 using Cognex.VisionPro.ToolBlock;
@@ -574,6 +574,7 @@ namespace VppDriver
         static string CreateStandardTool(string parentName, string toolTypeName, string newToolName)
         {
             if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
+            container = UnwrapToToolCollection(container);
 
             Type toolType = ResolveVisionProType(toolTypeName);
             if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.{TypeCandidatesHint(toolTypeName)}";
@@ -678,6 +679,9 @@ namespace VppDriver
         static string RemoveTool(string parentName, string toolName)
         {
             if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
+            // 注意: 这里不能盲 unwrap, 因为 CogJobManager.JobRemove 需要 mgr 本身 (line 700)
+            // 仅当 container 是 CogToolBlock/CogToolGroup/CogJob 时才 unwrap 到 .Tools
+            if (!(container is CogJobManager)) container = UnwrapToToolCollection(container);
 
             object toolToRemove = FindToolByName(toolName);
             if (toolToRemove == null) return $"Error: Tool '{toolName}' not found in cache.{ToolListHint()}";
@@ -823,6 +827,20 @@ namespace VppDriver
             {
                 return $"Error invoking method: {ex.InnerException?.Message ?? ex.Message}";
             }
+        }
+
+        // 把"持有 Tools 集合的容器对象"自动解包成 .Tools (CogToolCollection)
+        // AI 写 "CogJob1" / "CogJob1.VisionTool" / "CogJob1.VisionTool.Tools" 三种都能命中
+        static object UnwrapToToolCollection(object container)
+        {
+            if (container is CogToolBlock tb) return tb.Tools;
+            if (container is CogToolGroup tg) return tg.Tools;
+            if (container is CogJob job)
+            {
+                if (job.VisionTool == null) job.VisionTool = new CogToolGroup();
+                if (job.VisionTool is CogToolGroup vt) return vt.Tools;
+            }
+            return container;
         }
 
         static bool TryResolveContainer(string parentName, out object container, out string errorMsg)
