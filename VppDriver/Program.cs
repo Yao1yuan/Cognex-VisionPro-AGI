@@ -350,8 +350,17 @@ namespace VppDriver
         // =========================================================================
         // --- 新增：知识库操作实现 (SQLite FTS5) ---
         // =========================================================================
-        // 确保 C# 连接的是你 Python 生成的那个正确的 DB！
-        private static string DbPath => Environment.GetEnvironmentVariable("VPRO_KB_DB") ?? @"C:\VPro\visionpro_all.db";
+        // KB 数据库路径：优先 VPRO_KB_DB 环境变量；否则默认取驱动 exe 同目录下的 visionpro_all.db
+        // （随驱动一起分发），不再写死到 C:\VPro，保证换机器/安装目录后仍可用。
+        private static string DbPath
+        {
+            get
+            {
+                string envPath = Environment.GetEnvironmentVariable("VPRO_KB_DB");
+                if (!string.IsNullOrWhiteSpace(envPath)) return envPath;
+                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "visionpro_all.db");
+            }
+        }
 
         static object HandleKbSearch(string query, int limit, string docType)
         {
