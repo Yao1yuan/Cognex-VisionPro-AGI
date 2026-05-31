@@ -1,6 +1,7 @@
 # C# / Visual Studio
 [Bb]in/
 [Oo]bj/
+packages/
 *.user
 *.suo
 *.sln.docstates
