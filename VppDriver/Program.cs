@@ -356,15 +356,26 @@ namespace VppDriver
         static object HandleKbSearch(string query, int limit, string docType)
         {
             if (string.IsNullOrWhiteSpace(query)) return new object[0];
-            var results = new List<object>();
 
-            try
-            {
-                using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath}"))
-                {
-                    conn.Open();
-                    // 直接复制你 Python 里的完美 SQL！
-                    string sql = @"
+            // FTS5 treats a bare multi-word query as an implicit AND of every term, so a long
+            // natural-language phrase ("blob detection small defects pits wear marks") almost never
+            // matches all terms and returns []. Tokenize, then try increasingly permissive matches:
+            //   1) all terms AND-ed (precise)
+            //   2) terms OR-ed (recall) if AND found nothing
+            //   3) OR-ed while dropping the doc_type filter (last resort)
+            // Each term is quoted so punctuation/operators in the raw query can't break FTS syntax.
+            var terms = System.Text.RegularExpressions.Regex.Matches(query, "[A-Za-z0-9_]+")
+                .Cast<System.Text.RegularExpressions.Match>()
+                .Select(m => m.Value)
+                .Where(t => t.Length >= 2)
+                .Distinct(StringComparer.OrdinalIgnoreCase)
+                .ToList();
+            if (terms.Count == 0) return new object[0];
+
+            string andExpr = string.Join(" AND ", terms.Select(t => "\"" + t + "\""));
+            string orExpr = string.Join(" OR ", terms.Select(t => "\"" + t + "\""));
+
+            const string sql = @"
                 SELECT
                   c.id AS id,
                   c.doc_type AS doc_type,
@@ -381,33 +392,46 @@ namespace VppDriver
                 ORDER BY score
                 LIMIT @limit;";
 
-                    using (var cmd = new Microsoft.Data.Sqlite.SqliteCommand(sql, conn))
-                    {
-                        cmd.Parameters.AddWithValue("@query", query);
-                        cmd.Parameters.AddWithValue("@docType", string.IsNullOrEmpty(docType) ? (object)DBNull.Value : docType);
-                        cmd.Parameters.AddWithValue("@limit", limit > 0 ? limit : 8);
+            try
+            {
+                using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath}"))
+                {
+                    conn.Open();
 
-                        using (var reader = cmd.ExecuteReader())
+                    List<object> Attempt(string matchExpr, string dt)
+                    {
+                        var rows = new List<object>();
+                        using (var cmd = new Microsoft.Data.Sqlite.SqliteCommand(sql, conn))
                         {
-                            while (reader.Read())
+                            cmd.Parameters.AddWithValue("@query", matchExpr);
+                            cmd.Parameters.AddWithValue("@docType", string.IsNullOrEmpty(dt) ? (object)DBNull.Value : dt);
+                            cmd.Parameters.AddWithValue("@limit", limit > 0 ? limit : 8);
+                            using (var reader = cmd.ExecuteReader())
                             {
-                                // 因为明确了列存在，我们直接用 GetOrdinal 安全获取索引再取值，彻底干掉越界错误
-                                results.Add(new
+                                while (reader.Read())
                                 {
-                                    id = reader.GetInt64(reader.GetOrdinal("id")),
-                                    doc_type = reader.GetString(reader.GetOrdinal("doc_type")),
-                                    score = reader.GetDouble(reader.GetOrdinal("score")),
-                                    doc_title = reader.GetString(reader.GetOrdinal("doc_title")),
-                                    section_title = reader.IsDBNull(reader.GetOrdinal("section_title")) ? "" : reader.GetString(reader.GetOrdinal("section_title")),
-                                    snippet = reader.GetString(reader.GetOrdinal("snippet")),
-                                    source_path = reader.GetString(reader.GetOrdinal("source_path")),
-                                    anchor = reader.IsDBNull(reader.GetOrdinal("anchor")) ? "" : reader.GetString(reader.GetOrdinal("anchor"))
-                                });
+                                    rows.Add(new
+                                    {
+                                        id = reader.GetInt64(reader.GetOrdinal("id")),
+                                        doc_type = reader.GetString(reader.GetOrdinal("doc_type")),
+                                        score = reader.GetDouble(reader.GetOrdinal("score")),
+                                        doc_title = reader.GetString(reader.GetOrdinal("doc_title")),
+                                        section_title = reader.IsDBNull(reader.GetOrdinal("section_title")) ? "" : reader.GetString(reader.GetOrdinal("section_title")),
+                                        snippet = reader.GetString(reader.GetOrdinal("snippet")),
+                                        source_path = reader.GetString(reader.GetOrdinal("source_path")),
+                                        anchor = reader.IsDBNull(reader.GetOrdinal("anchor")) ? "" : reader.GetString(reader.GetOrdinal("anchor"))
+                                    });
+                                }
                             }
                         }
+                        return rows;
                     }
+
+                    var results = Attempt(andExpr, docType);
+                    if (results.Count == 0 && terms.Count > 1) results = Attempt(orExpr, docType);
+                    if (results.Count == 0 && !string.IsNullOrEmpty(docType)) results = Attempt(orExpr, null);
+                    return results;
                 }
-                return results;
             }
             catch (Exception ex) { return new { error = $"KB Search Error: {ex.Message}" }; }
         }
