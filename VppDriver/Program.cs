@@ -1343,6 +1343,14 @@ namespace VppDriver
                 }
             }
 
+            // 1b. 关键修复：补全程序集引用。
+            // VisionPro 的 CreateNewScript 只播种一组固定的基础引用（mscorlib/System/Cognex.VisionPro
+            // 核心等），但 *不会* 按 block 内的工具补上按工具划分的程序集（Cognex.VisionPro.Blob /
+            // Caliper / PMAlign / ImageProcessing ...）。因此新建脚本里只要用到 CogBlobTool 这类工具
+            // 类型就会编译失败（"are you missing an assembly reference?"），哪怕代码完全正确。GUI 脚本
+            // 编辑器会自动补这些引用——这里复刻该行为，让注入的代码能自由使用任意工具 API。
+            EnsureFullReferences(s);
+
             // 2. 安全赋值源码（移除废弃的 string.Copy）
             s.Source = code ?? "";
 
@@ -1392,6 +1400,72 @@ namespace VppDriver
             {
                 msg = "Success & Saved. Injected into Script.Source and compiled into active assembly with no errors.";
                 return true;
+            }
+        }
+
+        // VisionPro 脚本引用里 Cognex 程序集所用的目录记法（与 GUI 脚本编辑器生成的条目完全一致：
+        // Name="Cognex.VisionPro.Blob.dll", DirectoryPath="%VPRO_ROOT%\ReferencedAssemblies",
+        // DirectoryPathType=VisionPro）。VisionPro 运行时会把 %VPRO_ROOT% 展开为安装根目录。
+        const string VproRefDirToken = @"%VPRO_ROOT%\ReferencedAssemblies";
+
+        static string ExpandedVproRefDir()
+        {
+            string root = Environment.GetEnvironmentVariable("VPRO_ROOT");
+            if (string.IsNullOrEmpty(root)) root = @"C:\Program Files\Cognex\VisionPro";
+            return Path.Combine(root, "ReferencedAssemblies");
+        }
+
+        /// <summary>
+        /// 确保脚本引用列表覆盖 ReferencedAssemblies 下全部 Cognex.VisionPro*.dll（外加 System.Core
+        /// 以支持 LINQ）。这样无论宿主是 CogToolBlock、CogToolGroup 还是 CogJob 的 VisionTool，注入的
+        /// 代码都能使用任意工具类型而不再报缺引用。按 GUI 用的 "VisionPro 路径类型" 形式补全，已存在的
+        /// （按文件名忽略大小写）跳过——纯增量、幂等，不删除既有引用。
+        /// </summary>
+        static void EnsureFullReferences(CogScriptSupport s)
+        {
+            if (s == null) return;
+            ArrayList refs = s.References;
+            if (refs == null) { refs = new ArrayList(); s.References = refs; }
+
+            // 现有引用的文件名集合（去重用）。
+            var present = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+            foreach (var r in refs)
+            {
+                try
+                {
+                    var n = r?.GetType().GetProperty("Name")?.GetValue(r) as string;
+                    if (!string.IsNullOrEmpty(n)) present.Add(n);
+                }
+                catch { }
+            }
+
+            // 补全所有 Cognex 工具程序集。
+            string dir = ExpandedVproRefDir();
+            if (Directory.Exists(dir))
+            {
+                foreach (string full in Directory.GetFiles(dir, "Cognex.VisionPro*.dll"))
+                {
+                    string fileName = Path.GetFileName(full);
+                    if (present.Contains(fileName)) continue;
+                    try
+                    {
+                        refs.Add(new CogReferencedAssembly(fileName, VproRefDirToken, CogReferencedAssemblyPathConstants.VisionPro));
+                        present.Add(fileName);
+                    }
+                    catch { /* 个别程序集构造失败不致命：跳过，其余照常 */ }
+                }
+            }
+
+            // LINQ 等常用 API 不在默认基础集里，补上 System.Core。
+            if (!present.Contains("System.Core.dll"))
+            {
+                try
+                {
+                    refs.Add(new CogReferencedAssembly("System.Core.dll",
+                        @"%SYSTEMROOT%\Microsoft.NET\Framework64\v4.0.30319",
+                        CogReferencedAssemblyPathConstants.System));
+                }
+                catch { }
             }
         }
 
