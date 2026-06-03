@@ -243,6 +243,7 @@ namespace VppDriver
                 new { name = "vpp_set_property", description = "Set property value.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" }, value = new { type = "string" } }, required = new[] { "tool_name", "path", "value" } } },
                 new { name = "vpp_extract_script", description = "Extract C# code and its compilation status.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_inject_script", description = "Inject C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
+                new { name = "vpp_create_script", description = "Create the canonical VisionPro Advanced script template on a ToolBlock/ToolGroup/Job host (4 entry points + mToolBlock scaffold) with all Cognex references pre-added, then return the template source. Edit only the body (keep Initialize + mToolBlock), then call vpp_inject_script. Use this BEFORE writing a script instead of authoring the class from scratch.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
 
                 new { name = "vpp_add_tool", description = "Create standard tool.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_type" } } },
                 new { name = "vpp_add_terminal", description = "Create Terminal.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, new_tool_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 1 arg: DataType string" } }, required = new[] { "parent_name", "tool_type", "args" } } },
@@ -308,6 +309,14 @@ namespace VppDriver
                             bool ok = TrySetScriptCode(host, args?["code"]?.ToString() ?? "", out string msg);
                             if (ok) { CogSerializer.SaveObjectToFile(vppObject, vppPath); output = "Success & Saved. " + msg; }
                             else { output = "Failed. " + msg; isErr = true; }
+                            break;
+                        }
+                    case "vpp_create_script":
+                        {
+                            var host = FindToolByName(args?["tool_name"]?.ToString());
+                            if (host == null) { output = $"Error: Tool '{args?["tool_name"]}' not found.{ToolListHint()}"; isErr = true; break; }
+                            output = CreateScriptTemplate(host, out bool cErr);
+                            isErr = cErr;
                             break;
                         }
 
@@ -1401,6 +1410,50 @@ namespace VppDriver
                 msg = "Success & Saved. Injected into Script.Source and compiled into active assembly with no errors.";
                 return true;
             }
+        }
+
+        // 一键生成 VisionPro 官方 Advanced 脚本模板（CreateNewScript 吐出的就是带 4 个入口 +
+        // mToolBlock 骨架的标准模板）。关键点：不像 inject 那样把 Source 覆盖掉，而是保留模板原样
+        // 返回给调用方，再补全引用并落盘。这样 agent 只需修改 GroupRun 的 body，无需从零手写整个类。
+        static string CreateScriptTemplate(object host, out bool isErr)
+        {
+            isErr = false;
+            if (host == null) { isErr = true; return "Error: host tool not found."; }
+
+            var s = GetScriptSupport(host);
+            bool created = false;
+            if (s == null)
+            {
+                try
+                {
+                    if (host is CogToolBlock tb) { tb.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp); s = tb.Script; created = true; }
+                    else if (host is CogToolGroup tg) { tg.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp); s = tg.Script; created = true; }
+                    else if (host is CogJob j && j.VisionTool is CogToolGroup jtg) { jtg.CreateNewScript(Cognex.VisionPro.Implementation.Internal.CogScriptLanguageConstants.ScriptCSharp); s = jtg.Script; created = true; }
+                }
+                catch (Exception ex)
+                {
+                    isErr = true;
+                    return "Error creating script via API: " + ex.Message;
+                }
+            }
+
+            if (s == null)
+            {
+                isErr = true;
+                return "No CogScriptSupport found and could not auto-initialize a script for this host type.";
+            }
+
+            // 补全引用，保证模板里用到的（以及 agent 随后加的）任意工具类型都能编译。
+            EnsureFullReferences(s);
+
+            // 落盘，让模板持久化到 .vpp。
+            try { CogSerializer.SaveObjectToFile(vppObject, vppPath); } catch { }
+
+            string header = created
+                ? "// === SCRIPT TEMPLATE CREATED ==="
+                : "// === SCRIPT ALREADY EXISTED (returning current source) ===";
+            string guide = "// Edit ONLY the body (keep Initialize + mToolBlock). Then call vpp_inject_script with the full edited source.";
+            return $"{header}\n{guide}\n\n{s.Source ?? ""}";
         }
 
         // VisionPro 脚本引用里 Cognex 程序集所用的目录记法（与 GUI 脚本编辑器生成的条目完全一致：

@@ -63,10 +63,11 @@ Then wait for explicit user approval.
 ### 1.5 Driver Reality Constraints (IMPORTANT)
 This agent runs through **your provided driver**. The following constraints apply:
 
-- **Script injection target**: driver reads/writes `CogScriptSupport.Source` only.
-- **Automatic compile is active**: The driver proactively triggers compilation using `TempCompile()` after injection and returns the real-time compilation status.
-  Therefore, injected errors are immediately surfaced.
+- **Inject works on empty hosts**: `vpp_inject_script` writes the script body for you even if the target had no script yet — you do NOT need to create a script first. Just inject the code.
+- **All Cognex tool assemblies are available in scripts**: injected code can freely use **any** Cognex tool type (`CogBlobTool`, `CogCaliperTool`, `CogPMAlignTool`, their `*ResultCollection`, etc.) and LINQ. You will NOT get "missing an assembly reference" errors for Cognex tool types — references are handled automatically. Do not avoid these types out of fear of compile failure.
+- **Automatic compile is active**: after injection the script is compiled and `vpp_inject_script` returns the real-time compilation status (success, or the exact `error CS...`). Injected errors are surfaced immediately.
 - **Tool cache**: driver resolves tools by `Name` from `toolCache`. Prefer using exact names returned by `vpp_list_tools()`.
+- **`tool_name` is a list key, NOT a path**: it must be a key from `vpp_list_tools` (e.g. `CogJob1`, `ShapeFilterToolBlock`). Never pass a dotted name like `CogJob1.VisionTool` — put navigation in `path` instead: `vpp_get_property("CogJob1", "VisionTool.Tools[0]")`. Repeating a dotted `tool_name` after it 404s is wasted effort.
 - **Root tool reference (CRITICAL)**: A `.vpp` file's root object (often a `CogToolBlock`) frequently has `Name = ""`. The driver registers a special alias `<ROOT>` for it. Always use `<ROOT>` when you need to reference the root container.
   - ✅ CORRECT: `vpp_get_property("<ROOT>", ".")` or `vpp_add_tool("<ROOT>", "CogBlobTool")`
   - ❌ WRONG: guessing names like `CogToolBlock1`, `test`, `CogJob1`
@@ -74,9 +75,8 @@ This agent runs through **your provided driver**. The following constraints appl
 - **Error messages include candidates**: If you reference a missing tool, the driver returns `Available tools: [...]`. Read it and pick the right key on the **next** call — do not retry blindly with guessed names.
 
 ### 1.6 Input Image Acquisition Strategy (CRITICAL)
-- **THE ANTI-PATTERN**: NEVER attempt to directly access an `Image Source` tool (e.g., `CogInputImageTool`) from within a script via direct type casting.
-- **REASON**: The script's compiler sandbox does not have a reference to the assembly defining `CogInputImageTool`. All direct type casting attempts will fail at compile time. This has been **experimentally verified**.
-- **THE CORRECT PATTERN**: The script MUST obtain its input image from the **first standard processing tool** in the chain that receives the image (e.g., `CogBlobTool`, `CogPMAlignTool`). The VPP's data binding engine guarantees the image is already present in that tool's `.InputImage` property before the script executes. This is the simplest, fastest, and only reliable method.
+- **THE PREFERRED PATTERN**: a script should obtain its input image from the **first standard processing tool** in the chain that receives the image (e.g., `CogBlobTool`, `CogPMAlignTool`). The VPP's data binding engine guarantees the image is already present in that tool's `.InputImage` property before the script executes. This is the simplest and most reliable method, and it avoids depending on the exact name/type of the image-source tool.
+- **WHY PREFER IT (not a hard ban)**: Cognex tool types compile fine in injected scripts — references are handled for you (see §1.5), so referencing an `Image Source` tool is no longer forbidden. The real reason to prefer a downstream tool is that the image-source tool's output property is **not** the obvious `OutputImage`: a `CogInputImageTool` exposes its image on `InputImage` (see the §5.1 trap), which is easy to get wrong. Reach for the image-source tool only when no downstream processing tool already carries the image you need.
 
 ### 1.7 "Pins" vs DataBinding (Concept Mapping)
 - **QuickBuild UI Illusion**: In the UI, users "Add Input" to create pins.
@@ -129,8 +129,10 @@ After you inject a script or finish a whole part of process task, you MUST:
   - invokes a specific method on an object. Use `path="."` for methods on the root object. `args` is an array of string parameters.
 - `vpp_extract_script(tool_name)`
   - returns `CogScriptSupport.Source` when available, along with its current compilation status and any compilation errors.
+- `vpp_create_script(tool_name)`
+  - Creates the canonical Advanced script template on the host (pre-adds all Cognex refs, saves) and **returns its source**. ALWAYS call this first for a new script and edit only the body — never write the class from scratch. (Returns the existing source if a script is already present.)
 - `vpp_inject_script(tool_name, code)`
-  - writes to `CogScriptSupport.Source` and saves `.vpp`
+  - writes to `CogScriptSupport.Source`, auto-adds all Cognex references, compiles, and saves `.vpp`. Returns the real compile status (success, or exact `error CS...`).
 
 ### 2.2 Knowledge Base Tools (SQLite RAG)
 - `kb_search(query, limit=8, doc_type?)`
@@ -182,29 +184,9 @@ Clarify the user’s intent and decide the next SOP.
    - `vpp_get_property("CogJob1", "VisionTool")`
    - Confirm runtime type (`CogToolGroup` or `CogToolBlock`) and `Tools [Count]`
 
-3. Enumerate tools in execution order (ToolGroup)
-   - for each index `i`:
-     - `vpp_get_property("CogJob1", f"VisionTool.Tools[{i}]")`
-   - Record: `Name`, tool `Type`, IO properties (`InputImage`, `OutputImage`, `Region`, `Results`), and `DataBindings Count`
+3. Read only the tools relevant to the question. A tool's `.` dump already lists its `DataBindings` (source → destination) and terminals — do not walk every tool and every binding index.
 
-4. Build wiring map via DataBindings (preferred)
-   - For each tool `i`:
-     - `vpp_get_property(..., f"VisionTool.Tools[{i}].DataBindings")`
-     - For each binding `j`:
-       - `vpp_get_property(..., f"VisionTool.Tools[{i}].DataBindings[{j}]")`
-       - `vpp_get_property(..., f"...DataBindings[{j}].Source")`
-       - `vpp_get_property(..., f"...DataBindings[{j}].Destination")`
-   - Extract edges:
-     - `SourceTool.Name + SourcePath  -> DestinationTool.Name + DestinationPath`
-
-5. If wiring is unclear:
-   - check for script-driven wiring (ToolGroup/ToolBlock script)
-   - treat `GroupRun` runtime assignments as authoritative
-
-**Output requirement:**
-- Ordered tool list (index → name → type)
-- Dataflow edge list (source → destination)
-- Mark isolated/unwired tools (`InputImage=null` and/or no bindings)
+4. If execution is script-driven (a ToolGroup/ToolBlock has a `GroupRun` script), treat the script as authoritative over `Tools[]` order.
 
 ---
 
@@ -255,22 +237,20 @@ Clarify the user’s intent and decide the next SOP.
 **Hard rules before writing code:**
 - For each VisionPro symbol you plan to use:
   - `kb_search(symbol, doc_type="api")` → `kb_open` evidence
-- Avoid QuickBuild-only types unless proven present in script compile environment.
-- If a type fails compile-time (missing assembly), use reflection fallback.
+- **Never author the script class from scratch.** Start from the template that `vpp_create_script` returns and edit only the body. Hand-writing the class is the #1 cause of compile failures (wrong base class, missing `mToolBlock`, wrong `GroupRun` signature).
+- Cognex tool types compile fine — references are handled for you (see §1.5). Do not avoid them.
 
-**Procedure:**
-1. Extract current script (`vpp_extract_script`) and keep a copy.
-2. Plan changes, ask for approval.
-3. Inject:
-   - `vpp_inject_script(tool_name, code)`
-4. Validate:
-   - Check the message returned by `vpp_inject_script`. It will tell you if compilation succeeded or failed, and provide the specific `error CS...` message if it failed.
-   - You can also re-run `vpp_extract_script` to check the `// === COMPILE STATUS: ===` header at the top of the script.
-   - If errors exist: stop and fix using `doc_type="api"` KB; do not guess.
+**Procedure (NEW SCRIPT):**
+1. `vpp_create_script(tool_name)` → returns the canonical Advanced template. Keep its skeleton verbatim.
+2. Edit **only** inside `GroupRun` (and add `using` directives / private fields as needed). Keep `Initialize` (it sets `mToolBlock`) and the class/base unchanged.
+3. `vpp_inject_script(tool_name, editedFullSource)`.
+4. Validate: read the returned message — success, or the exact `error CS...`. If it failed, fix using `doc_type="api"` KB; do not guess.
+5. Per §1.8: reload if needed, `vpp_run_tool`, inspect `RunStatus` (Result/Message/Exception) to prove it works at runtime.
 
-**Important:**
-- Your driver currently injects `Script.Source` and saves, and will also proactively compile it using `TempCompile()`.
-- Treat the compilation output returned by `vpp_inject_script` or `vpp_extract_script` as required validation signals.
+**Procedure (EDIT EXISTING SCRIPT):** `vpp_extract_script` (keep a copy) → edit → `vpp_inject_script` → validate as above.
+
+#### SOP 4.1 — General gotcha
+- **Result collections are typically read-only** (e.g. the collection a tool exposes via `.Results`): no `Add`/`Remove`. To keep/drop items, configure the tool's own filter/measure parameters under `RunParams` (verify exact members via `doc_type="api"`) — never by editing the result collection.
 
 ---
 
