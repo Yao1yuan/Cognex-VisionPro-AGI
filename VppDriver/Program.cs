@@ -274,7 +274,7 @@ namespace VppDriver
             // 【核心拦截】未授权直接打回，让 Claude 输出激活提示
             if (!_isLicensed)
             {
-                string msg = $"【软件未授权】\n本机机器码: {_machineCode}\n请联系作者获取激活码。\n获取后请在程序同级目录新建 license.key 文件并粘贴激活码，随后重试。";
+                string msg = $"[Not licensed]\nMachine code: {_machineCode}\nPlease contact the author for an activation code.\nOnce you have it, create a file named license.key next to the executable, paste the code into it, and try again.";
                 return new { content = new[] { new { type = "text", text = msg } }, isError = true };
             }
             string output = "";
@@ -994,7 +994,7 @@ namespace VppDriver
                         Type t = loadedAsm.GetType(fullTypeName, false, true);
                         if (t != null) return t;
                     }
-                    catch (Exception ex) { Log($"[Error] DLL 找到了，但加载内部类失败: {ex.Message}"); }
+                    catch (Exception ex) { Log($"[Error] Found the DLL, but failed to load the nested type: {ex.Message}"); }
                 }
             }
 
