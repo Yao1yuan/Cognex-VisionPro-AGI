@@ -185,6 +185,7 @@ namespace VppDriver
                 RunMcpLoop();
             }
             catch (Exception ex) { Log($"[FATAL CRASH] {ex}"); }
+            finally { ReleaseLoadedVpp(); }
         }
 
         static void RunMcpLoop()
@@ -1190,11 +1191,34 @@ namespace VppDriver
         // --- 系统层：加载、遍历、缓存 ---
         // =========================================================================
 
+        static void ReleaseLoadedVpp()
+        {
+            // QuickBuild owns foreground threads. Its documented Shutdown must run
+            // before process exit or replacing a loaded project. Never save afterward:
+            // a shutdown JobManager is intentionally no longer runnable.
+            try
+            {
+                if (vppObject is CogJobManager manager) manager.Shutdown();
+                else if (vppObject is CogJob job) job.Shutdown();
+            }
+            catch (Exception ex) { Log($"[Shutdown Error] {ex.Message}"); }
+            finally
+            {
+                vppObject = null;
+                vppPath = null;
+                toolCache.Clear();
+            }
+        }
+
         static string LoadVppFile(string path)
         {
             try
             {
-                vppObject = CogSerializer.LoadObjectFromFile(path);
+                // Preserve the active project if deserialization fails. Once a new
+                // project exists, shut down the old one so its threads cannot leak.
+                var loaded = CogSerializer.LoadObjectFromFile(path);
+                ReleaseLoadedVpp();
+                vppObject = loaded;
                 vppPath = path;
                 toolCache.Clear();
                 Traverse(vppObject, (obj, name) => { if (!toolCache.ContainsKey(name)) toolCache[name] = obj; return false; });

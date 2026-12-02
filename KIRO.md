@@ -27,6 +27,13 @@ Transport smoke test (does not modify VPP files or require model login):
 python VppDriver/smoke_mcp.py VppDriver/bin/x64/Debug/VppDriver.exe
 ```
 
+For a deployed licensed driver, optionally pass a sample VPP as the second
+argument. The test copies it to a temporary directory, loads the copy twice,
+reads its root name, and verifies the process exits after stdin closes.
+QuickBuild JobManager/Job roots are shut down on EOF and on replacement; otherwise
+their internal threads can leave the MCP driver alive. Shutdown does not save or
+modify the project.
+
 The frontend creates `.kiro/agents/vpp-copilot.json` in its per-user workspace,
 with `mcpServers.vpro-expert.command` set to the absolute driver path. The agent
 exposes only read/search tools and this MCP server. See the sibling frontend's
