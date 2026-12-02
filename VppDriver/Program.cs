@@ -93,7 +93,7 @@ namespace VppDriver
         }
         private static object vppObject;
         private static string vppPath;
-        private static TextWriter _claudeChannel;
+        private static TextWriter _mcpChannel;
 
         // 数据库路径：优先取环境变量，否则默认找程序同目录下的 visionpro_all.db
 
@@ -163,10 +163,11 @@ namespace VppDriver
                 Log($"[SQLite Error] {ex.Message}");
                 if (ex.InnerException != null) Log($"[Inner] {ex.InnerException.Message}");
             }
-            _claudeChannel = Console.Out;
-            Console.SetOut(Console.Error);
+            // Capture stdout after choosing UTF-8: MCP JSONL must preserve non-ASCII tool results.
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
+            _mcpChannel = Console.Out;
+            Console.SetOut(Console.Error);
 
             try
             {
@@ -225,8 +226,8 @@ namespace VppDriver
                         string jsonRes = isError
                             ? JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32603, message = errorMsg } }, Newtonsoft.Json.Formatting.None)
                             : JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, result = result }, Newtonsoft.Json.Formatting.None);
-                        _claudeChannel.WriteLine(jsonRes);
-                        _claudeChannel.Flush();
+                        _mcpChannel.WriteLine(jsonRes);
+                        _mcpChannel.Flush();
                     }
                 }
                 catch (Exception ex) { Log($"[Loop Error] {ex.Message}"); }
@@ -271,7 +272,7 @@ namespace VppDriver
             // 每次调用工具时，实时检查是否放了激活文件（支持热激活）
             if (!_isLicensed) _isLicensed = CheckLicense();
 
-            // 【核心拦截】未授权直接打回，让 Claude 输出激活提示
+            // 【核心拦截】未授权直接打回，让 MCP 客户端输出激活提示
             if (!_isLicensed)
             {
                 string msg = $"【软件未授权】\n本机机器码: {_machineCode}\n请联系作者获取激活码。\n获取后请在程序同级目录新建 license.key 文件并粘贴激活码，随后重试。";
