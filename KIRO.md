@@ -4,6 +4,12 @@ VppDriver is a client-independent MCP stdio server. VppEasyBuilder launches it
 through the generated `vpp-copilot` Kiro agent. The stdout channel is UTF-8 JSONL;
 diagnostics go to stderr. No Claude CLI installation is required.
 
+Unknown JSON-RPC requests return `-32601 Method not found`; notifications receive
+no reply. This lets modern Kiro clients probe `server/discover` and immediately
+fall back to the driver's date-version `initialize` handshake. Returning
+`result: null` here is invalid for Kiro's MCP result schema and caused a 30-second
+startup timeout even though direct initialization worked.
+
 Build `VppDriver/VppDriver.csproj` with MSBuild, `Configuration=Debug` and
 `Platform=x64`. In the sibling `VppEasyBuilder` checkout, build with the same
 configuration/platform: its build copies the driver and runtime DLLs from

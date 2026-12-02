@@ -202,6 +202,7 @@ namespace VppDriver
 
                     object result = null;
                     bool isError = false;
+                    int errorCode = -32603;
                     string errorMsg = "";
 
                     try
@@ -218,13 +219,22 @@ namespace VppDriver
                         else if (request.method == "tools/list") result = new { tools = GetMcpTools() };
                         else if (request.method == "tools/call") result = HandleToolCall(request.@params);
                         else if (request.method == "ping") result = new { };
+                        else
+                        {
+                            // Clients may probe newer protocols before initialize. A null result
+                            // is not a valid MCP result; report JSON-RPC method-not-found so they
+                            // can immediately fall back to the supported initialize handshake.
+                            isError = true;
+                            errorCode = -32601;
+                            errorMsg = "Method not found: " + request.method;
+                        }
                     }
                     catch (Exception ex) { isError = true; errorMsg = ex.Message; }
 
                     if (request.id != null)
                     {
                         string jsonRes = isError
-                            ? JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32603, message = errorMsg } }, Newtonsoft.Json.Formatting.None)
+                            ? JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = errorCode, message = errorMsg } }, Newtonsoft.Json.Formatting.None)
                             : JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, result = result }, Newtonsoft.Json.Formatting.None);
                         _mcpChannel.WriteLine(jsonRes);
                         _mcpChannel.Flush();
