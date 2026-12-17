@@ -99,7 +99,7 @@ namespace VppDriver
             {
                 if (args.Length == 1 && args[0] == "--stage")
                 {
-                    var request = JObject.Parse(Console.ReadLine() ?? throw new EndOfStreamException());
+                    var request = JObject.Parse(ReadRequestLine() ?? throw new EndOfStreamException());
                     var report = ReviewedChange.Stage(request);
                     _claudeChannel.WriteLine(report.ToString(Formatting.None));
                     return;
@@ -126,11 +126,24 @@ namespace VppDriver
             finally { session?.Dispose(); }
         }
 
+        // Clients on a UTF-8 console may prefix their first line with a BOM (U+FEFF).
+        private static bool firstLine = true;
+        private static string ReadRequestLine()
+        {
+            string line = Console.ReadLine();
+            if (firstLine && line != null)
+            {
+                firstLine = false;
+                line = line.TrimStart('\uFEFF');
+            }
+            return line;
+        }
+
         static void RunMcpLoop()
         {
             while (true)
             {
-                string line = Console.ReadLine();
+                string line = ReadRequestLine();
                 if (line == null) break;
                 if (string.IsNullOrWhiteSpace(line)) continue;
 
