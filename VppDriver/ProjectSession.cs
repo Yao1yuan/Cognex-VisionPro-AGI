@@ -44,6 +44,23 @@ namespace VppDriver
 
         internal object Snapshot(string documentationVersion) => Graph.Snapshot(revision, documentationVersion);
 
+        /// <summary>
+        /// Each desktop turn starts a fresh driver, so an agent that resumes a conversation may
+        /// query the project before loading it. In review mode only one project is allowed, so
+        /// load it on the first project operation instead of failing that call.
+        /// </summary>
+        internal void EnsureReviewProject(string operation)
+        {
+            if (Review == null || root != null) return;
+            switch (operation)
+            {
+                case "vpp_list_tools": case "vpp_snapshot": case "vpp_get_property":
+                case "vpp_extract_script": case "vpp_plan_change":
+                    Load(Review.Project);
+                    break;
+            }
+        }
+
         internal JObject Propose(JObject request)
         {
             var plan = ReviewedChange.Plan(Graph, revision, request);

@@ -228,6 +228,19 @@ public CogPolygon GetBoundary(
                 CogSerializer.SaveObjectToFile(tool, source);
                 var revision = ProjectGraph.Fingerprint(source);
                 var review = new ReviewedChange(source, inbox);
+                using (var resumed = new ProjectSession(review))
+                {
+                    // A resumed chat starts a fresh driver; the first project operation loads the pinned file.
+                    resumed.EnsureReviewProject("kb_search");
+                    bool emptyBefore = resumed.Graph.Count == 0;
+                    resumed.EnsureReviewProject("vpp_snapshot");
+                    var first = JObject.FromObject(resumed.Snapshot("9.6"));
+                    Check(emptyBefore && (string)first["revision"] == revision && first["nodes"].Any(),
+                        "review mode loads only the pinned project, and only for project operations");
+                    bool otherFile = false;
+                    try { resumed.Load(inbox); } catch (InvalidOperationException) { otherFile = true; }
+                    Check(otherFile, "review mode still refuses any other file");
+                }
                 using (var session = new ProjectSession(review))
                 {
                     session.Load(source);

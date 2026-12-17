@@ -242,6 +242,7 @@ namespace VppDriver
             {
                 if (session.Review != null && !session.Review.Allows(name))
                     throw new InvalidOperationException("Review mode does not permit direct writes, method invocation or execution.");
+                session.EnsureReviewProject(name);
                 switch (name)
                 {
                     // --- VisionPro 工具路由 ---

@@ -28,6 +28,8 @@ namespace VppDriver
             operations = new HashSet<string>(JsonConvert.DeserializeObject<string[]>(File.ReadAllText(manifest)), StringComparer.Ordinal);
         }
 
+        internal string Project => project;
+
         internal bool Allows(string name)
         {
             if (!operations.Contains(name)) return false;
