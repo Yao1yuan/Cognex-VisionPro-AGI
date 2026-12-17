@@ -30,7 +30,7 @@ Point VppEasyBuilder's `VppDriverOutputDir` at `VppDriver\bin\x64\Debug`.
 Keep `review-tools.json`, `visionpro-expert.md`, the executable, its config and
 runtime dependencies together. The shared rules come from
 `.claude\skills\visionpro-expert\skill.md`. The desktop supplies its own
-Copilot header. Do not bundle Cognex DLLs, license files or help content in Git.
+Copilot header. Do not bundle Cognex DLLs, the knowledge database or help content in Git.
 
 For exact API lookup, run the builder alongside `vpro_doc\schema.sql` with
 Python, Beautiful Soup and lxml to index **one**

@@ -12,9 +12,7 @@ using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
-using System.Security.Cryptography;
 using System.Text;
-using System.Management; // 读取硬件信息
 namespace VppDriver
 {
     public class JsonRpcRequest
@@ -27,10 +25,6 @@ namespace VppDriver
 
     class Program
     {
-        private const string SECRET_SALT = "VPro_Expert_Secret_2026_TopLevel!";
-        private static string _machineCode = "";
-        private static bool _isLicensed = false;
-
         private static ProjectSession session;
         private static string documentationVersion;
         private static readonly Dictionary<Type, PropertyInfo[]> typePropertiesCache = new Dictionary<Type, PropertyInfo[]>();
@@ -93,52 +87,6 @@ namespace VppDriver
         }
         private static TextWriter _claudeChannel;
 
-        // ================= 授权验证逻辑 =================
-        private static string GetMachineCode()
-        {
-            try
-            {
-                string cpuInfo = "", boardInfo = "";
-                using (ManagementClass mc = new ManagementClass("win32_processor"))
-                {
-                    foreach (ManagementObject mo in mc.GetInstances()) { cpuInfo = mo.Properties["ProcessorId"]?.Value?.ToString(); break; }
-                }
-                using (ManagementClass mc = new ManagementClass("win32_baseboard"))
-                {
-                    foreach (ManagementObject mo in mc.GetInstances()) { boardInfo = mo.Properties["SerialNumber"]?.Value?.ToString(); break; }
-                }
-
-                // 如果抓不到硬件信息，用电脑名兜底
-                if (string.IsNullOrEmpty(cpuInfo) && string.IsNullOrEmpty(boardInfo))
-                    cpuInfo = Environment.MachineName;
-
-                using (MD5 md5 = MD5.Create())
-                {
-                    byte[] hash = md5.ComputeHash(Encoding.UTF8.GetBytes(cpuInfo + boardInfo));
-                    return BitConverter.ToString(hash).Replace("-", "").Substring(0, 16);
-                }
-            }
-            catch { return "ERR-" + Environment.MachineName; }
-        }
-
-        private static bool CheckLicense()
-        {
-            string licPath = Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "license.key");
-            if (!File.Exists(licPath)) return false;
-
-            try
-            {
-                string userKey = File.ReadAllText(licPath).Trim();
-                using (SHA256 sha = SHA256.Create())
-                {
-                    byte[] hash = sha.ComputeHash(Encoding.UTF8.GetBytes(_machineCode + SECRET_SALT));
-                    string expectedKey = BitConverter.ToString(hash).Replace("-", "");
-                    return userKey.Equals(expectedKey, StringComparison.OrdinalIgnoreCase);
-                }
-            }
-            catch { return false; }
-        }
-
         [STAThread]
         static void Main(string[] args)
         {
@@ -149,13 +97,8 @@ namespace VppDriver
 
             try
             {
-                // 初始化机器码与授权状态
-                _machineCode = GetMachineCode();
-                _isLicensed = CheckLicense();
-
                 if (args.Length == 1 && args[0] == "--stage")
                 {
-                    if (!_isLicensed) throw new InvalidOperationException("Driver not licensed.");
                     var request = JObject.Parse(Console.ReadLine() ?? throw new EndOfStreamException());
                     var report = ReviewedChange.Stage(request);
                     _claudeChannel.WriteLine(report.ToString(Formatting.None));
@@ -177,9 +120,6 @@ namespace VppDriver
                 Log("MCP server starting (stdio)...");
                 Log($"DB Path: {KnowledgeBase.DbPath}");
                 Log($"[VisionPro] Documentation: {documentationVersion ?? "unknown"}; runtime assembly: {typeof(ICogTool).Assembly.GetName().Version}");
-                if (_isLicensed) Log("[License] Activated.");
-                else Log($"[License] Unlicensed! MachineCode: {_machineCode}");
-
                 RunMcpLoop();
             }
             catch (Exception ex) { Log($"[Driver error] {ex.Message}"); Environment.ExitCode = 1; }
@@ -282,15 +222,6 @@ namespace VppDriver
 
             string name = paramsToken["name"]?.ToString();
             JObject args = paramsToken["arguments"] as JObject;
-            // 每次调用工具时，实时检查是否放了激活文件（支持热激活）
-            if (!_isLicensed) _isLicensed = CheckLicense();
-
-            // 【核心拦截】未授权直接打回，让 Claude 输出激活提示
-            if (!_isLicensed)
-            {
-                string msg = $"[Not licensed]\nMachine code: {_machineCode}\nPlease contact the author for an activation code.\nOnce you have it, create a file named license.key next to the executable, paste the code into it, and try again.";
-                return new { content = new[] { new { type = "text", text = msg } }, isError = true };
-            }
             string output = "";
             bool isErr = false;
             try
