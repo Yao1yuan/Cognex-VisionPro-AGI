@@ -1,8 +1,11 @@
 import sqlite3
 import argparse
+import html
+import tempfile
+from collections import defaultdict
+from contextlib import closing
 from pathlib import Path
 from bs4 import BeautifulSoup, NavigableString, Tag
-import sys
 import re
 import multiprocessing
 
@@ -11,35 +14,8 @@ import multiprocessing
 # -----------------------------
 def init_db(db_path: Path):
     db_path.parent.mkdir(parents=True, exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
-        cur = conn.cursor()
-        cur.execute("DROP TABLE IF EXISTS chunks")
-        cur.execute("DROP TABLE IF EXISTS chunks_fts")
-
-        cur.execute("""
-        CREATE TABLE chunks (
-            id INTEGER PRIMARY KEY,
-            doc_type TEXT NOT NULL,
-            doc_title TEXT NOT NULL,
-            section_title TEXT,
-            breadcrumbs TEXT,
-            source_path TEXT NOT NULL,
-            anchor TEXT,
-            content TEXT NOT NULL
-        )
-        """)
-
-        cur.execute("""
-        CREATE VIRTUAL TABLE chunks_fts USING fts5(
-            doc_type,
-            doc_title,
-            section_title,
-            content,
-            content='chunks',
-            content_rowid='id'
-        )
-        """)
-        conn.commit()
+    with closing(sqlite3.connect(db_path)) as conn:
+        conn.executescript(Path(__file__).with_name("schema.sql").read_text(encoding="utf-8"))
 
 
 # -----------------------------
@@ -84,33 +60,17 @@ def remove_walkthrough_toc(container: Tag):
         try: t.decompose()
         except: pass
 
-def should_drop_text_line(line: str) -> bool:
-    if not line: return True
-    if line.lower().startswith("image processing"): return True
-    return False
-
-# 提取正文时保留所有常见排版标签
-TEXT_TAGS = {"p", "li", "pre", "code", "td", "th", "h4", "h5", "h6", "span", "div"}
-
 def extract_text_blocks(element: Tag):
-    blocks = []
+    # mainBody often has a plain <p> as a direct child. Searching only its
+    # descendants drops exactly that paragraph and repeats nested table cells.
+    for pre in element.select("div[id*='_code_Plain_']"):
+        pre.decompose()
     for img in element.find_all("img"):
         alt_text = (img.get("alt") or "").strip()
-        if alt_text: blocks.append(f"[Image: {alt_text}]")
-
-    for t in element.find_all(list(TEXT_TAGS), recursive=True):
-        if t.find_parent("div", class_="OH_regiontitle"): continue
-        txt = t.get_text(" ", strip=True)
-        if txt and not should_drop_text_line(txt):
-            blocks.append(txt)
-
-    # 去重相邻重复文本
-    deduped = []
-    prev = None
-    for b in blocks:
-        if b != prev: deduped.append(b)
-        prev = b
-    return deduped
+        if alt_text:
+            img.replace_with(f"[Image: {alt_text}]")
+    text = element.get_text(" ", strip=True)
+    return [text] if text else []
 
 def get_doc_title(soup: BeautifulSoup, file_path: Path) -> str:
     doc_title_tag = soup.select_one("table.TitleTable td.OH_tdTitleColumn")
@@ -123,11 +83,12 @@ def get_doc_title(soup: BeautifulSoup, file_path: Path) -> str:
         if t: return t
     return file_path.stem
 
-def parse_walkthrough_html_worker(file_path_str: str):
+def parse_walkthrough_html_worker(file_path_str: str, html_content=None):
     file_path = Path(file_path_str)
     soup = None
     try:
-        html_content = file_path.read_text(encoding="utf-8", errors="ignore")
+        if html_content is None:
+            html_content = file_path.read_text(encoding="utf-8-sig")
         soup = BeautifulSoup(html_content, "lxml")
 
         main_body = soup.find("div", id=lambda x: x in ["mainBody", "content", "main", "topicContent", "body"])
@@ -159,7 +120,10 @@ def parse_walkthrough_html_worker(file_path_str: str):
             content_acc = []
 
         for element in list(main_body.children):
-            if isinstance(element, NavigableString): continue
+            if isinstance(element, NavigableString):
+                if element.strip():
+                    content_acc.append(element.strip())
+                continue
             if not isinstance(element, Tag): continue
 
             header_div = element.find("div", class_="OH_regiontitle")
@@ -188,11 +152,12 @@ def parse_walkthrough_html_worker(file_path_str: str):
 NS_REG = re.compile(r"Namespace:\s*([A-Za-z0-9_.]+)")
 DLL_REG = re.compile(r"\(in\s+([^)]+\.dll)\)\s*Version:\s*([0-9.]+)")
 
-def parse_api_reference_html_worker(file_path_str: str):
+def parse_api_reference_html_worker(file_path_str: str, html_content=None):
     file_path = Path(file_path_str)
     soup = None
     try:
-        html_content = file_path.read_text(encoding="utf-8", errors="ignore")
+        if html_content is None:
+            html_content = file_path.read_text(encoding="utf-8-sig")
         soup = BeautifulSoup(html_content, "lxml")
         
         footer = soup.find(id="OH_footer")
@@ -201,7 +166,7 @@ def parse_api_reference_html_worker(file_path_str: str):
         main = soup.find("div", id="mainBody")
         if not main: return None
 
-        title_tag = soup.select_one("table.TitleTable td.OH_tdTitleColumn")
+        title_tag = soup.title or soup.select_one("table.TitleTable td.OH_tdTitleColumn")
         title = title_tag.get_text(" ", strip=True) if title_tag else file_path.stem
 
         summary_tag = main.select_one("div.summary")
@@ -221,15 +186,37 @@ def parse_api_reference_html_worker(file_path_str: str):
         m = DLL_REG.search(body_text)
         if m: dll, version = m.group(1), m.group(2)
 
-        syntax_pre = soup.select_one("#snippetGroup_Syntax pre")
-        csharp = syntax_pre.get_text("\n", strip=True) if syntax_pre else "(not found)"
+        syntax_pre = (soup.select_one("#snippetGroup_Syntax [id$='_code_Plain_Div1'] pre")
+                      or soup.select_one("#snippetGroup_Syntax pre"))
+        csharp = syntax_pre.get_text().strip().replace("\xa0", " ") if syntax_pre else ""
 
-        return_value = ""
+        details = []
+        for param in main.select("#parameters dl"):
+            name = param.find("dt")
+            desc = param.find("dd")
+            if name and desc:
+                details.append(f"- {name.get_text(strip=True)}: {desc.get_text(' ', strip=True)}")
         for h in main.select("h4.subHeading"):
-            if h.get_text(" ", strip=True).lower() == "return value":
-                nxt = h.find_next_sibling()
-                if nxt: return_value = nxt.get_text(" ", strip=True)
-                break
+            heading = h.get_text(" ", strip=True)
+            if heading.lower() not in {"return value", "property value"}:
+                continue
+            parts = []
+            for item in h.next_siblings:
+                if item.name in {"div", "h4"} or (item.name == "a" and item.get("name")):
+                    break
+                parts.append(str(item) if isinstance(item, NavigableString) else item.get_text(" ", strip=True))
+            details.append(f"## {heading}\n{' '.join(parts).strip()}")
+
+        remarks = []
+        for region in main.select("div.OH_regiontitle"):
+            if region.get_text(strip=True).lower() != "remarks":
+                continue
+            for item in region.parent.find_next_siblings():
+                if "OH_CollapsibleAreaRegion" in item.get("class", []):
+                    break
+                text = item.get_text(" ", strip=True)
+                if text:
+                    remarks.append(text)
 
         exceptions = []
         exc_title = main.find(
@@ -276,8 +263,9 @@ def parse_api_reference_html_worker(file_path_str: str):
         parts = [x for x in [assembly_name, f"({dll})" if dll else "", f"Version: {version}" if version else ""] if x]
         if parts: lines.append("Assembly: " + " ".join(parts))
 
-        lines += ["", "## Syntax (C#)", csharp]
-        if return_value: lines += ["", "## Return Value", return_value]
+        if csharp: lines += ["", "## Syntax (C#)", csharp]
+        if details: lines += ["", "## Parameters and values", *details]
+        if remarks: lines += ["", "## Remarks", *remarks]
         if exceptions:
             lines += ["", "## Exceptions"] + [f"- {e}: {c}" for e, c in exceptions]
         
@@ -292,12 +280,14 @@ def parse_api_reference_html_worker(file_path_str: str):
         see_also = [a.get_text(" ", strip=True) for a in soup.select("div.seeAlsoStyle a")]
         if see_also: lines += ["", "## See Also"] + [f"- {x}" for x in see_also]
 
-        lines += ["", f"Source: {str(file_path.resolve())}"]
+        lines += ["", f"Source: {file_path.name}"]
 
         return {
             "doc_type": "api", "doc_title": title, "section_title": "API Reference",
             "breadcrumbs": namespace, "source_path": str(file_path.resolve()),
-            "anchor": "", "content": "\n".join(lines).strip()
+            "anchor": "", "content": "\n".join(lines).strip(),
+            "enum_ids": [cell["target"] for cell in main.select('#memberList td[target^="F:"]')
+                         if cell.select_one(".selflink")]
         }
     except Exception as e:
         raise RuntimeError(f"API parse error: {e}")
@@ -305,112 +295,149 @@ def parse_api_reference_html_worker(file_path_str: str):
         if soup: soup.decompose() # 必须手动释放，防止内存泄漏
 
 
-# --- 包装函数 ---
-def wrap_walk(fp):
-    try: return fp, parse_walkthrough_html_worker(fp), None
-    except Exception as e: return fp, None, str(e)
-
-def wrap_api(fp):
-    try: return fp, parse_api_reference_html_worker(fp), None
-    except Exception as e: return fp, None, str(e)
+META = re.compile(r'<meta\s+name="([^"]+)"\s+content="([^"]*)"', re.I)
+VERSION = re.compile(r'OH_tdRunningTitleColumn[^>]*>\s*Cognex VisionPro\s+([\d.]+)', re.I)
+SITEMAP = re.compile(r'<(/?ul)\b|<param\s+name="(Name|Local)"\s+value="([^"]*)"', re.I)
 
 
-# -----------------------------
-# 主程序
-# -----------------------------
-def main():
-    parser = argparse.ArgumentParser(description="Build KB from VisionPro HTML without data loss.")
-    parser.add_argument("--walk_dir", type=str, required=True)
-    parser.add_argument("--api_dir", type=str, required=False)
-    parser.add_argument("--db_path", type=str, default="visionpro_kb.db")
-    args = parser.parse_args()
+def sitemap(index):
+    """Stream the large HTML Help indexes; each UL is a level in the tree."""
+    stack = []
+    with index.open(encoding="utf-8-sig") as source:
+        for line in source:
+            for match in SITEMAP.finditer(line):
+                tag, name, value = match.groups()
+                if tag:
+                    if tag.lower() == "ul":
+                        stack.append("")
+                    elif stack:
+                        stack.pop()
+                elif name.lower() == "name" and stack:
+                    stack[-1] = html.unescape(value).strip()
+                elif stack:
+                    filename = Path(value.split("#")[0]).name.casefold()
+                    yield filename, tuple(stack)
 
-    walk_path, db_path = Path(args.walk_dir), Path(args.db_path)
-    api_path = Path(args.api_dir) if args.api_dir else None
 
-    if not walk_path.is_dir(): sys.exit(f"Error: {walk_path} not found.")
+def symbol_keys(help_id, keywords):
+    if not re.match(r"^[TNMPFE]:", help_id):
+        return set()
+    qualified = help_id[2:]
+    base = qualified.split("(", 1)[0]
+    parts = base.split(".")
+    short = parts[-1] if help_id[0] in "TN" else ".".join(parts[-2:])
+    keys = {help_id, qualified, base, short, short + qualified[len(base):]}
+    for keyword in keywords:
+        name = keyword.split(" ", 1)[0]
+        if name and base.casefold().endswith("." + name.casefold()):
+            keys.add(name)
+    return keys
 
-    print("Initializing Database...")
-    init_db(db_path)
 
-    insert_sql = """
-    INSERT INTO chunks (doc_type, doc_title, section_title, breadcrumbs, source_path, anchor, content)
-    VALUES (:doc_type, :doc_title, :section_title, :breadcrumbs, :source_path, :anchor, :content)
-    """
+def parse_document(job):
+    file_path, forced = job
+    raw = file_path.read_text(encoding="utf-8-sig")
+    header = raw.split("</head>", 1)[0]
+    metadata = {key.lower(): html.unescape(value) for key, value in META.findall(header)}
+    help_id = metadata.get("microsoft.help.id", "")
+    content_type = metadata.get("microsoft.help.contenttype", "").lower()
+    version = VERSION.search(raw)
+    if forced:
+        kind = forced
+    elif content_type == "reference" or re.match(r"^(?:[TNMPFE]:|Overload:)", help_id):
+        kind = "api"
+    elif content_type:
+        kind = "walkthrough"
+    else:
+        return file_path, help_id, None, []
+    if kind == "api":
+        row = parse_api_reference_html_worker(str(file_path), raw)
+        rows = [row] if row else []
+    else:
+        rows = parse_walkthrough_html_worker(str(file_path), raw)
+    return file_path, help_id, version.group(1) if version else None, rows
 
-    total_chunks = 0
-    max_workers = max(1, multiprocessing.cpu_count() - 1)
-    
-    # 增加数据库单次提交量，极大提升磁盘 IO 性能
-    COMMIT_SIZE = 5000 
 
-    print(f"Using {max_workers} CPU cores. 'No Data Loss' Mode + Memory Protection enabled.")
+def build_index(destination, sources, workers=1):
+    toc = {}
+    keywords = defaultdict(set)
+    jobs = []
+    for root, forced in sources:
+        if not root.is_dir():
+            raise FileNotFoundError(root)
+        if not forced:
+            for index in root.glob("*.hhc"):
+                for file, path in sitemap(index):
+                    toc[file] = " > ".join(path[:-1])
+            for index in root.glob("*.hhk"):
+                for file, path in sitemap(index):
+                    keywords[file].add(path[-1])
+        jobs.extend((file, forced) for file in sorted(root.rglob("*.htm*")) if file.is_file())
+    if not jobs:
+        raise ValueError("No help pages found.")
 
-    with sqlite3.connect(db_path) as conn:
-        conn.execute("PRAGMA journal_mode=WAL;")
-        conn.execute("PRAGMA synchronous=OFF;")
-        cur = conn.cursor()
-
-        # --- 1. 处理 Walkthrough ---
-        walk_files = [str(f) for f in walk_path.rglob("*.htm*")]
-        print(f"\n[Walkthrough] Found {len(walk_files)} files. Parsing...")
-
-        pending_chunks = []
-        # 核心防卡死：maxtasksperchild=50，处理50个文件后强制刷新进程内存！
-        with multiprocessing.Pool(processes=max_workers, maxtasksperchild=50) as pool:
-            for idx, (fp, chunks, err) in enumerate(pool.imap_unordered(wrap_walk, walk_files, chunksize=20)):
-                if err:
-                    print(f"\n[Error] Failed to parse {Path(fp).name}: {err}")
-                elif chunks:
-                    pending_chunks.extend(chunks)
-
-                if len(pending_chunks) >= COMMIT_SIZE:
-                    cur.executemany(insert_sql, pending_chunks)
-                    conn.commit()
-                    total_chunks += len(pending_chunks)
-                    pending_chunks = []
-
-                if (idx + 1) % 1000 == 0:
-                    print(f"  -> Processed {idx + 1}/{len(walk_files)} walkthroughs...")
-
-        if pending_chunks:
-            cur.executemany(insert_sql, pending_chunks)
+    destination.parent.mkdir(parents=True, exist_ok=True)
+    with tempfile.TemporaryDirectory(dir=destination.parent) as staging:
+        db = Path(staging) / destination.name
+        init_db(db)
+        conn = sqlite3.connect(db)
+        try:
+            versions = set()
+            skipped = 0
+            with multiprocessing.Pool(processes=workers, maxtasksperchild=50) as pool:
+                for file, help_id, version, rows in pool.imap(parse_document, jobs, chunksize=16):
+                    if version:
+                        versions.add(version)
+                    key = file.name.casefold()
+                    if not rows:
+                        skipped += 1
+                        print(f"No indexable content: {file.name}")
+                    for row in rows:
+                        row["help_id"] = help_id
+                        row["breadcrumbs"] = toc.get(key) or row["breadcrumbs"]
+                        enum_ids = row.pop("enum_ids", [])
+                        cursor = conn.execute("""
+                            INSERT INTO chunks (doc_type, doc_title, section_title, breadcrumbs,
+                                                source_path, anchor, content, help_id)
+                            VALUES (:doc_type, :doc_title, :section_title, :breadcrumbs,
+                                    :source_path, :anchor, :content, :help_id)
+                        """, row)
+                        if row["doc_type"] == "api":
+                            keys = symbol_keys(help_id, keywords[key])
+                            for member in enum_ids:
+                                keys.update(symbol_keys(member, keywords[key]))
+                            conn.executemany("INSERT OR IGNORE INTO api_symbols VALUES (?, ?)",
+                                             [(name, cursor.lastrowid) for name in sorted(keys)])
+            if len(versions) > 1:
+                raise ValueError(f"Do not mix different VisionPro releases: {sorted(versions)}")
+            if versions:
+                conn.execute("INSERT INTO kb_meta VALUES ('documentation_version', ?)", (versions.pop(),))
+            count = conn.execute("SELECT count(*) FROM chunks").fetchone()[0]
+            if not count:
+                raise ValueError("No documents indexed; keeping the previous database.")
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild')")
+            conn.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize')")
             conn.commit()
-            total_chunks += len(pending_chunks)
+        finally:
+            conn.close()
+        db.replace(destination)
+    print(f"Indexed {count} chunks from {len(jobs)} pages; skipped {skipped}. Output: {destination}")
 
-        # --- 2. 处理 API Reference ---
-        if api_path and api_path.is_dir():
-            api_files = [str(f) for f in api_path.rglob("*.htm*")]
-            print(f"\n[API Reference] Found {len(api_files)} files. Parsing...")
 
-            pending_api = []
-            with multiprocessing.Pool(processes=max_workers, maxtasksperchild=50) as pool:
-                for idx, (fp, row, err) in enumerate(pool.imap_unordered(wrap_api, api_files, chunksize=20)):
-                    if err:
-                        print(f"\n[Error] Failed to parse {Path(fp).name}: {err}")
-                    elif row:
-                        pending_api.append(row)
-
-                    if len(pending_api) >= COMMIT_SIZE:
-                        cur.executemany(insert_sql, pending_api)
-                        conn.commit()
-                        total_chunks += len(pending_api)
-                        pending_api = []
-
-                    if (idx + 1) % 1000 == 0:
-                        print(f"  -> Processed {idx + 1}/{len(api_files)} APIs...")
-
-            if pending_api:
-                cur.executemany(insert_sql, pending_api)
-                conn.commit()
-                total_chunks += len(pending_api)
-
-        print("\nBuilding and optimizing SQLite FTS5 Search Index (this may take 1-2 minutes)...")
-        cur.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('rebuild');")
-        cur.execute("INSERT INTO chunks_fts(chunks_fts) VALUES('optimize');")
-        conn.commit()
-
-    print(f"\nBuild complete! Output: {db_path.resolve()} | Total Document Chunks Extracted: {total_chunks}")
+def main():
+    parser = argparse.ArgumentParser(description="Build a versioned VisionPro offline index.")
+    source = parser.add_mutually_exclusive_group(required=True)
+    source.add_argument("--docs_dir", type=Path, help="Mixed VisionPro.Documentation directory with HHC, HHK and HTML")
+    source.add_argument("--walk_dir", type=Path, help="Legacy, pre-separated walkthroughs")
+    parser.add_argument("--api_dir", type=Path, help="Legacy, pre-separated API pages")
+    parser.add_argument("--db_path", type=Path, default=Path("visionpro_all.db"))
+    args = parser.parse_args()
+    if args.docs_dir and args.api_dir:
+        parser.error("--api_dir requires --walk_dir")
+    sources = [(args.docs_dir, None)] if args.docs_dir else [(args.walk_dir, "walkthrough")]
+    if args.api_dir:
+        sources.append((args.api_dir, "api"))
+    build_index(args.db_path, sources, max(1, multiprocessing.cpu_count() - 1))
 
 if __name__ == "__main__":
     multiprocessing.freeze_support()

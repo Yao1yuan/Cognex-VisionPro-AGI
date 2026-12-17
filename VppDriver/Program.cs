@@ -3,19 +3,18 @@ using Cognex.VisionPro.Implementation.Internal;
 using Cognex.VisionPro.QuickBuild;
 using Cognex.VisionPro.ToolBlock;
 using Cognex.VisionPro.ToolGroup;
-using Microsoft.Data.Sqlite; // 需要通过 NuGet 安装 System.Data.SQLite.Core
 using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using System;
 using System.Collections;
 using System.Collections.Generic;
+using System.Globalization;
 using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Security.Cryptography;
 using System.Text;
 using System.Management; // 读取硬件信息
-using System.Security.Cryptography; // 加密算法
 namespace VppDriver
 {
     public class JsonRpcRequest
@@ -32,7 +31,8 @@ namespace VppDriver
         private static string _machineCode = "";
         private static bool _isLicensed = false;
 
-        private static readonly Dictionary<string, object> toolCache = new Dictionary<string, object>(StringComparer.OrdinalIgnoreCase);
+        private static ProjectSession session;
+        private static string documentationVersion;
         private static readonly Dictionary<Type, PropertyInfo[]> typePropertiesCache = new Dictionary<Type, PropertyInfo[]>();
 
         // KB-verified ShortName -> FullName table (拒绝拼名失败)
@@ -91,11 +91,7 @@ namespace VppDriver
             }
             catch { return ""; }
         }
-        private static object vppObject;
-        private static string vppPath;
         private static TextWriter _claudeChannel;
-
-        // 数据库路径：优先取环境变量，否则默认找程序同目录下的 visionpro_all.db
 
         // ================= 授权验证逻辑 =================
         private static string GetMachineCode()
@@ -143,30 +139,13 @@ namespace VppDriver
             catch { return false; }
         }
 
-        // --- 新增：知识库数据库路径 ---
         [STAThread]
         static void Main(string[] args)
         {
-            // 在 Main 函数的最上方添加
-            SQLitePCL.Batteries.Init();
-
-            try
-            {
-                using (var conn = new SqliteConnection($"Data Source={DbPath}"))
-                {
-                    conn.Open();
-                    // ... 
-                }
-            }
-            catch (Exception ex)
-            {
-                Log($"[SQLite Error] {ex.Message}");
-                if (ex.InnerException != null) Log($"[Inner] {ex.InnerException.Message}");
-            }
-            _claudeChannel = Console.Out;
-            Console.SetOut(Console.Error);
             Console.InputEncoding = new UTF8Encoding(false);
             Console.OutputEncoding = new UTF8Encoding(false);
+            _claudeChannel = Console.Out;
+            Console.SetOut(Console.Error);
 
             try
             {
@@ -174,16 +153,37 @@ namespace VppDriver
                 _machineCode = GetMachineCode();
                 _isLicensed = CheckLicense();
 
+                if (args.Length == 1 && args[0] == "--stage")
+                {
+                    if (!_isLicensed) throw new InvalidOperationException("Driver not licensed.");
+                    var request = JObject.Parse(Console.ReadLine() ?? throw new EndOfStreamException());
+                    var report = ReviewedChange.Stage(request);
+                    _claudeChannel.WriteLine(report.ToString(Formatting.None));
+                    return;
+                }
+                if (args.Length == 3 && args[0] == "--review")
+                    session = new ProjectSession(new ReviewedChange(args[1], args[2]));
+                else
+                {
+                    session = new ProjectSession();
+                    if (args.Length == 1 && File.Exists(args[0])) session.Load(args[0]);
+                    else if (args.Length != 0)
+                        throw new ArgumentException("Expected a project path, or --review <project> <proposal.json>.");
+                }
+
+                SQLitePCL.Batteries.Init();
+                try { documentationVersion = KnowledgeBase.Version(); }
+                catch (Microsoft.Data.Sqlite.SqliteException ex) { Log($"[KB] Cannot read documentation version: {ex.Message}"); }
                 Log("MCP server starting (stdio)...");
-                Log($"DB Path: {DbPath}");
+                Log($"DB Path: {KnowledgeBase.DbPath}");
+                Log($"[VisionPro] Documentation: {documentationVersion ?? "unknown"}; runtime assembly: {typeof(ICogTool).Assembly.GetName().Version}");
                 if (_isLicensed) Log("[License] Activated.");
                 else Log($"[License] Unlicensed! MachineCode: {_machineCode}");
 
-                if (args.Length > 0 && File.Exists(args[0])) LoadVppFile(args[0]);
-
                 RunMcpLoop();
             }
-            catch (Exception ex) { Log($"[FATAL CRASH] {ex}"); }
+            catch (Exception ex) { Log($"[Driver error] {ex.Message}"); Environment.ExitCode = 1; }
+            finally { session?.Dispose(); }
         }
 
         static void RunMcpLoop()
@@ -211,12 +211,18 @@ namespace VppDriver
                             {
                                 protocolVersion = "2024-11-05",
                                 capabilities = new { tools = new { listChanged = true } },
-                                serverInfo = new { name = "visionpro-vpp-driver-with-kb", version = "9.5.1" }
+                                serverInfo = new { name = "visionpro-vpp-driver-with-kb", version = "2.0.0" }
                             };
                         }
                         else if (request.method == "tools/list") result = new { tools = GetMcpTools() };
                         else if (request.method == "tools/call") result = HandleToolCall(request.@params);
                         else if (request.method == "ping") result = new { };
+                        else if (request.id != null)
+                        {
+                            _claudeChannel.WriteLine(JsonConvert.SerializeObject(new { jsonrpc = "2.0", id = request.id, error = new { code = -32601, message = "Method not found" } }));
+                            _claudeChannel.Flush();
+                            continue;
+                        }
                     }
                     catch (Exception ex) { isError = true; errorMsg = ex.Message; }
 
@@ -239,9 +245,15 @@ namespace VppDriver
             {
                 new { name = "vpp_load_file", description = "Load VPP file.", inputSchema = new { type = "object", properties = new { file_path = new { type = "string" } }, required = new[] { "file_path" } } },
                 new { name = "vpp_list_tools", description = "List all tools.", inputSchema = new { type = "object", properties = new { } } },
+                new { name = "vpp_snapshot", description = "Read the project graph, scoped tool IDs, connections, scripts and Blob settings without running. IDs are scoped to the returned revision.", inputSchema = new { type = "object", properties = new { } } },
+                new { name = "vpp_plan_change", description = "Propose a Blob area filter in the selected coordinate space. Does not modify or run the project. gte = at least / mindestens; gt = greater than / größer als. Use a decimal point in JSON, no unit conversion.", inputSchema = new { type = "object", additionalProperties = false, properties = new {
+                    revision = new { type = "string" }, tool_id = new { type = "string" }, selected_space = new { type = "string" },
+                    comparison = new { type = "string", @enum = new[] { "gte", "gt" } },
+                    minimum_area = new { type = "number", minimum = 0 }
+                }, required = new[] { "revision", "tool_id", "selected_space", "comparison", "minimum_area" } } },
                 new { name = "vpp_get_property", description = "Get value or inspect structure (path='.' for root).", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" } }, required = new[] { "tool_name", "path" } } },
                 new { name = "vpp_set_property", description = "Set property value.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string" }, value = new { type = "string" } }, required = new[] { "tool_name", "path", "value" } } },
-                new { name = "vpp_extract_script", description = "Extract C# code and its compilation status.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
+                new { name = "vpp_extract_script", description = "Read the host's C# source. Review mode does not compile or refresh it.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_inject_script", description = "Inject C# code.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, code = new { type = "string" } }, required = new[] { "tool_name", "code" } } },
                 new { name = "vpp_create_script", description = "Create the canonical VisionPro Advanced script template on a ToolBlock/ToolGroup/Job host (4 entry points + mToolBlock scaffold) with all Cognex references pre-added, then return the template source. Edit only the body (keep Initialize + mToolBlock), then call vpp_inject_script. Use this BEFORE writing a script instead of authoring the class from scratch.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
 
@@ -250,16 +262,18 @@ namespace VppDriver
                 new { name = "vpp_add_binding", description = "Create DataBinding.", inputSchema = new { type = "object", properties = new { target_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Must be exactly 4 args: [SourceObj, SourcePath, DestObj, DestPath]" } }, required = new[] { "target_name", "args" } } },
                 new { name = "vpp_add_item", description = "Add generic item.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_type = new { type = "string" }, args = new { type = "array", items = new { type = "string" } } }, required = new[] { "parent_name", "tool_type" } } },
 
-                new { name = "vpp_run_tool", description = "Run a specific tool.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" } }, required = new[] { "tool_name" } } },
+                new { name = "vpp_run_tool", description = "Run with explicit authorization. Returns completion, inspection result, diagnostics and record keys for this run. Jobs and non-Blob tools may operate hardware or execute scripts.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, confirm_external = new { type = "boolean" } }, required = new[] { "tool_name" } } },
                 new { name = "vpp_remove_tool", description = "Remove a tool by name.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, tool_name = new { type = "string" } }, required = new[] { "parent_name", "tool_name" } } },
                 new { name = "vpp_remove_binding", description = "Remove DataBinding.", inputSchema = new { type = "object", properties = new { parent_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Requires 2 args: [DestObjName, DestPath]" } }, required = new[] { "parent_name", "args" } } },
                 new { name = "vpp_invoke_method", description = "Invoke a method on a tool or property.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string", description = "Path to the object (e.g. '.', 'RunParams', 'Results')" }, method_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Method arguments" } }, required = new[] { "tool_name", "path", "method_name" } } },
 
                 // --- 新增：知识库检索工具 ---
-                new { name = "kb_search", description = "Full-text search over KB chunks (SQLite FTS5).", inputSchema = new { type = "object", properties = new { query = new { type = "string" }, limit = new { type = "integer" }, doc_type = new { type = "string", description = "optional filter: 'walkthrough' or 'api'" } }, required = new[] { "query" } } },
+                new { name = "kb_search", description = "Search the offline manual by German or English keywords. doc_type is a strict filter.", inputSchema = new { type = "object", properties = new { query = new { type = "string" }, limit = new { type = "integer" }, doc_type = new { type = "string", @enum = new[] { "walkthrough", "api" } } }, required = new[] { "query" } } },
+                new { name = "kb_resolve", description = "Resolve an exact API Help ID, qualified symbol or Type.Member. Never substitutes tutorials. Open matches with kb_open.", inputSchema = new { type = "object", properties = new { symbol = new { type = "string" } }, required = new[] { "symbol" } } },
                 new { name = "kb_open", description = "Open a chunk by id.", inputSchema = new { type = "object", properties = new { id = new { type = "integer" } }, required = new[] { "id" } } }
             };
 
+            if (session.Review != null) tools.RemoveAll(t => !session.Review.Allows((string)JObject.FromObject(t)["name"]));
             return tools;
         }
 
@@ -281,34 +295,28 @@ namespace VppDriver
             bool isErr = false;
             try
             {
+                if (session.Review != null && !session.Review.Allows(name))
+                    throw new InvalidOperationException("Review mode does not permit direct writes, method invocation or execution.");
                 switch (name)
                 {
                     // --- VisionPro 工具路由 ---
-                    case "vpp_load_file": output = LoadVppFile(args?["file_path"]?.ToString()); break;
-                    case "vpp_list_tools":
-                        if (toolCache.Count == 0) { output = "No tools loaded. Call vpp_load_file first."; }
-                        else
-                        {
-                            var listing = toolCache.Select(kv => new
-                            {
-                                key = kv.Key,
-                                type = kv.Value.GetType().Name,
-                                is_root = ReferenceEquals(kv.Value, vppObject),
-                                original_name = TryGetOriginalName(kv.Value)
-                            }).ToList();
-                            output = JsonConvert.SerializeObject(listing, Newtonsoft.Json.Formatting.Indented);
-                        }
-                        break;
+                    case "vpp_load_file": output = session.Load(args?["file_path"]?.ToString()); break;
+                    case "vpp_list_tools": output = JsonConvert.SerializeObject(session.Graph.Listing); break;
+                    case "vpp_snapshot": output = JsonConvert.SerializeObject(session.Snapshot(documentationVersion)); break;
+                    case "vpp_plan_change": output = session.Propose(args).ToString(Formatting.None); break;
                     case "vpp_get_property": output = HandleGetSetRequest("get", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), null); break;
                     case "vpp_set_property": output = HandleGetSetRequest("set", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["value"]?.ToString()); break;
-                    case "vpp_extract_script": output = TryGetScriptCode(FindToolByName(args?["tool_name"]?.ToString())) ?? "No script."; break;
+                    case "vpp_extract_script":
+                        var scriptHost = FindToolByName((string)args?["tool_name"]) ?? throw new ArgumentException("Unknown script host." + ToolListHint());
+                        output = (session.Review == null ? TryGetScriptCode(scriptHost) : ProjectGraph.ScriptSource(scriptHost)) ?? "No script.";
+                        break;
                     case "vpp_inject_script":
                         {
                             var host = FindToolByName(args?["tool_name"]?.ToString());
                             if (host == null) { output = $"Error: Tool '{args?["tool_name"]}' not found.{ToolListHint()}"; isErr = true; break; }
                             bool ok = TrySetScriptCode(host, args?["code"]?.ToString() ?? "", out string msg);
-                            if (ok) { CogSerializer.SaveObjectToFile(vppObject, vppPath); output = "Success & Saved. " + msg; }
-                            else { output = "Failed. " + msg; isErr = true; }
+                            if (ok) { session.Save(); output = "Success & Saved. " + msg; }
+                            else { session.Clear(); output = "Failed. " + msg + " Reload the project."; isErr = true; }
                             break;
                         }
                     case "vpp_create_script":
@@ -324,7 +332,11 @@ namespace VppDriver
                     case "vpp_add_terminal": output = CreateTerminal(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["new_tool_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_add_binding": output = CreateDataBinding(args?["target_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_add_item": output = AddGenericItem(args?["parent_name"]?.ToString(), args?["tool_type"]?.ToString(), args?["args"] as JArray); break;
-                    case "vpp_run_tool": output = HandleRunTool(args?["tool_name"]?.ToString()); break;
+                    case "vpp_run_tool":
+                        var run = RunReport.Execute(FindToolByName((string)args?["tool_name"]), args?["confirm_external"]?.Type == JTokenType.Boolean && (bool)args["confirm_external"]);
+                        isErr = run.Failed;
+                        output = JsonConvert.SerializeObject(run);
+                        break;
                     case "vpp_remove_tool": output = RemoveTool(args?["parent_name"]?.ToString(), args?["tool_name"]?.ToString()); break;
                     case "vpp_remove_binding": output = RemoveDataBinding(args?["parent_name"]?.ToString(), args?["args"] as JArray); break;
                     case "vpp_invoke_method": output = InvokeMethod(args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["method_name"]?.ToString(), args?["args"] as JArray); break;
@@ -335,14 +347,17 @@ namespace VppDriver
                             string query = args?["query"]?.ToString();
                             int limit = args?["limit"]?.ToObject<int>() ?? 8;
                             string docType = args?["doc_type"]?.ToString();
-                            var searchResults = HandleKbSearch(query, limit, docType);
+                            var searchResults = KnowledgeBase.Search(query, limit, docType);
                             output = JsonConvert.SerializeObject(searchResults, Newtonsoft.Json.Formatting.Indented);
                             break;
                         }
+                    case "kb_resolve":
+                        output = JsonConvert.SerializeObject(KnowledgeBase.Resolve((string)args?["symbol"]));
+                        break;
                     case "kb_open":
                         {
                             int id = args?["id"]?.ToObject<int>() ?? 0;
-                            var openResult = HandleKbOpen(id);
+                            var openResult = KnowledgeBase.Open(id);
                             output = JsonConvert.SerializeObject(openResult, Newtonsoft.Json.Formatting.Indented);
                             break;
                         }
@@ -350,148 +365,17 @@ namespace VppDriver
                     default: output = "Unknown tool."; isErr = true; break;
                 }
 
-                if (output.StartsWith("Error") || output.Contains("\"error\":")) isErr = true;
+                // A successful property read may itself return "Error" (RunStatus.Result).
+                if (name != "vpp_get_property" && name != "vpp_extract_script" &&
+                    output.StartsWith("Error", StringComparison.Ordinal)) isErr = true;
             }
-            catch (Exception ex) { output = ex.Message; isErr = true; }
+            catch (Exception ex)
+            {
+                if (session.Review == null && (name == "vpp_inject_script" || name == "vpp_create_script")) session.Clear();
+                output = ex.Message;
+                isErr = true;
+            }
             return new { content = new[] { new { type = "text", text = output } }, isError = isErr };
-        }
-
-        // =========================================================================
-        // --- 新增：知识库操作实现 (SQLite FTS5) ---
-        // =========================================================================
-        // KB 数据库路径：优先 VPRO_KB_DB 环境变量；否则默认取驱动 exe 同目录下的 visionpro_all.db
-        // （随驱动一起分发），不再写死到 C:\VPro，保证换机器/安装目录后仍可用。
-        private static string DbPath
-        {
-            get
-            {
-                string envPath = Environment.GetEnvironmentVariable("VPRO_KB_DB");
-                if (!string.IsNullOrWhiteSpace(envPath)) return envPath;
-                return Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "visionpro_all.db");
-            }
-        }
-
-        static object HandleKbSearch(string query, int limit, string docType)
-        {
-            if (string.IsNullOrWhiteSpace(query)) return new object[0];
-
-            // FTS5 treats a bare multi-word query as an implicit AND of every term, so a long
-            // natural-language phrase ("blob detection small defects pits wear marks") almost never
-            // matches all terms and returns []. Tokenize, then try increasingly permissive matches:
-            //   1) all terms AND-ed (precise)
-            //   2) terms OR-ed (recall) if AND found nothing
-            //   3) OR-ed while dropping the doc_type filter (last resort)
-            // Each term is quoted so punctuation/operators in the raw query can't break FTS syntax.
-            var terms = System.Text.RegularExpressions.Regex.Matches(query, "[A-Za-z0-9_]+")
-                .Cast<System.Text.RegularExpressions.Match>()
-                .Select(m => m.Value)
-                .Where(t => t.Length >= 2)
-                .Distinct(StringComparer.OrdinalIgnoreCase)
-                .ToList();
-            if (terms.Count == 0) return new object[0];
-
-            string andExpr = string.Join(" AND ", terms.Select(t => "\"" + t + "\""));
-            string orExpr = string.Join(" OR ", terms.Select(t => "\"" + t + "\""));
-
-            const string sql = @"
-                SELECT
-                  c.id AS id,
-                  c.doc_type AS doc_type,
-                  c.doc_title AS doc_title,
-                  c.section_title AS section_title,
-                  c.source_path AS source_path,
-                  c.anchor AS anchor,
-                  bm25(chunks_fts) AS score,
-                  snippet(chunks_fts, 3, '[', ']', ' … ', 18) AS snippet
-                FROM chunks_fts
-                JOIN chunks c ON c.id = chunks_fts.rowid
-                WHERE chunks_fts MATCH @query
-                  AND (@docType IS NULL OR c.doc_type = @docType)
-                ORDER BY score
-                LIMIT @limit;";
-
-            try
-            {
-                using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath}"))
-                {
-                    conn.Open();
-
-                    List<object> Attempt(string matchExpr, string dt)
-                    {
-                        var rows = new List<object>();
-                        using (var cmd = new Microsoft.Data.Sqlite.SqliteCommand(sql, conn))
-                        {
-                            cmd.Parameters.AddWithValue("@query", matchExpr);
-                            cmd.Parameters.AddWithValue("@docType", string.IsNullOrEmpty(dt) ? (object)DBNull.Value : dt);
-                            cmd.Parameters.AddWithValue("@limit", limit > 0 ? limit : 8);
-                            using (var reader = cmd.ExecuteReader())
-                            {
-                                while (reader.Read())
-                                {
-                                    rows.Add(new
-                                    {
-                                        id = reader.GetInt64(reader.GetOrdinal("id")),
-                                        doc_type = reader.GetString(reader.GetOrdinal("doc_type")),
-                                        score = reader.GetDouble(reader.GetOrdinal("score")),
-                                        doc_title = reader.GetString(reader.GetOrdinal("doc_title")),
-                                        section_title = reader.IsDBNull(reader.GetOrdinal("section_title")) ? "" : reader.GetString(reader.GetOrdinal("section_title")),
-                                        snippet = reader.GetString(reader.GetOrdinal("snippet")),
-                                        source_path = reader.GetString(reader.GetOrdinal("source_path")),
-                                        anchor = reader.IsDBNull(reader.GetOrdinal("anchor")) ? "" : reader.GetString(reader.GetOrdinal("anchor"))
-                                    });
-                                }
-                            }
-                        }
-                        return rows;
-                    }
-
-                    var results = Attempt(andExpr, docType);
-                    if (results.Count == 0 && terms.Count > 1) results = Attempt(orExpr, docType);
-                    if (results.Count == 0 && !string.IsNullOrEmpty(docType)) results = Attempt(orExpr, null);
-                    return results;
-                }
-            }
-            catch (Exception ex) { return new { error = $"KB Search Error: {ex.Message}" }; }
-        }
-
-        static object HandleKbOpen(int id)
-        {
-            try
-            {
-                using (var conn = new Microsoft.Data.Sqlite.SqliteConnection($"Data Source={DbPath}"))
-                {
-                    conn.Open();
-                    // 完美复刻你的 Python 逻辑
-                    string sql = @"
-                SELECT id, doc_type, doc_title, section_title, breadcrumbs, source_path, anchor, content
-                FROM chunks
-                WHERE id = @id;";
-
-                    using (var cmd = new Microsoft.Data.Sqlite.SqliteCommand(sql, conn))
-                    {
-                        cmd.Parameters.AddWithValue("@id", id);
-                        using (var reader = cmd.ExecuteReader())
-                        {
-                            if (reader.Read())
-                            {
-                                return new
-                                {
-                                    id = reader.GetInt64(reader.GetOrdinal("id")),
-                                    doc_type = reader.GetString(reader.GetOrdinal("doc_type")),
-                                    doc_title = reader.GetString(reader.GetOrdinal("doc_title")),
-                                    section_title = reader.IsDBNull(reader.GetOrdinal("section_title")) ? "" : reader.GetString(reader.GetOrdinal("section_title")),
-                                    breadcrumbs = reader.IsDBNull(reader.GetOrdinal("breadcrumbs")) ? "" : reader.GetString(reader.GetOrdinal("breadcrumbs")),
-                                    source_path = reader.GetString(reader.GetOrdinal("source_path")),
-                                    anchor = reader.IsDBNull(reader.GetOrdinal("anchor")) ? "" : reader.GetString(reader.GetOrdinal("anchor")),
-                                    content = reader.GetString(reader.GetOrdinal("content"))
-                                };
-                            }
-                        }
-                    }
-                }
-                return new { error = $"chunk id not found: {id}" };
-            }
-            catch (Exception ex) { return new { error = $"KB Open Error: {ex.Message}" }; }
         }
 
         static string CreateDataBinding(string parentName, JArray constructorArgs)
@@ -500,33 +384,16 @@ namespace VppDriver
 
             if (container is CogDataBindingsCollection bindings)
             {
-                if (constructorArgs == null || constructorArgs.Count < 4)
+                if (constructorArgs == null || constructorArgs.Count != 4)
                     return "Error: DataBinding requires 4 arguments (SourceObj, SourcePath, DestObj, DestPath).";
 
                 try
                 {
-                    string srcNameOrRef = constructorArgs[0].ToString();
-                    object srcObj = SmartParseValue(typeof(object), srcNameOrRef);
-
-                    // FIX: Also attempt to resolve srcObj if it is a string
-                    if (srcObj is string)
-                    {
-                        object potentialTool = FindToolByName(srcNameOrRef);
-                        if (potentialTool != null) srcObj = potentialTool;
-                    }
-
+                    object srcObj = FindToolByName(constructorArgs[0].ToString());
+                    if (srcObj == null) return "Error: Source tool not found." + ToolListHint();
                     string srcPath = constructorArgs[1].ToString();
-
-                    string destNameOrRef = constructorArgs[2].ToString();
-                    object destObj = SmartParseValue(typeof(object), destNameOrRef);
-
-                    if (destObj is string)
-                    {
-                        object potentialTool = FindToolByName(destNameOrRef);
-                        if (potentialTool != null) destObj = potentialTool;
-                    }
-
-                    // 3. 解析目标路径 (Args[3])
+                    object destObj = FindToolByName(constructorArgs[2].ToString());
+                    if (destObj == null) return "Error: Destination tool not found." + ToolListHint();
                     string destPath = constructorArgs[3].ToString();
 
                     // 🔥 --- SMART TERMINAL RESOLVER (User Request) --- 🔥
@@ -543,44 +410,35 @@ namespace VppDriver
                         }
                     }
 
-                    // 2. Resolve SOURCE Terminal (Inputs.Item["GUID"].Value)
-                    // If srcObj is a ToolBlock AND srcPath looks like a simple terminal name
+                    if (!ReferenceEquals(bindings.Parent, destObj))
+                        return "Error: The binding collection must belong to the destination object.";
+
+                    // An external connection reads Outputs. An internal connection
+                    // may instead forward this block's Inputs to a child tool.
                     if (srcObj is CogToolBlock srcBlock)
                     {
-                        foreach (CogToolBlockTerminal term in srcBlock.Inputs)
+                        var output = srcBlock.Outputs.Cast<CogToolBlockTerminal>().FirstOrDefault(t => t.Name == srcPath);
+                        var input = srcBlock.Inputs.Cast<CogToolBlockTerminal>().FirstOrDefault(t => t.Name == srcPath);
+                        if (input != null && output != null)
+                            return "Error: Ambiguous terminal. Specify the full Inputs or Outputs path.";
+                        var term = output ?? input;
+                        if (term != null)
                         {
-                            if (term.Name == srcPath)
-                            {
-                                srcPath = $"Inputs.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
-                                break;
-                            }
+                            var direction = output == null ? "Inputs" : "Outputs";
+                            srcPath = $"{direction}.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
                         }
                     }
 
-                    // =========================================================
-
-                    // 4. 移除旧连线
-                    CogDataBinding existing = null;
-                    foreach (CogDataBinding b in bindings)
-                    {
-                        // 只要目标对象和路径一致，就视为覆盖
-                        if (b.Destination == destObj && b.DestinationPath == destPath)
-                        {
-                            existing = b;
-                            break;
-                        }
-                    }
-                    if (existing != null) bindings.Remove(existing);
-
-                    // 5. 添加连线 (使用 4 参数重载)
-                    // srcObj MUST be an object reference (e.g. CogIPOneImageTool), NOT a string name
-                    bindings.Add(destPath, srcObj, srcPath);
-
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    var added = bindings.IndexOf(destPath) >= 0
+                        ? bindings.Replace(destPath, srcObj, srcPath) : bindings.Add(destPath, srcObj, srcPath);
+                    if (added.UpdateException != null)
+                        throw new InvalidOperationException("Binding update failed: " + added.UpdateException.Message);
+                    session.Save();
                     return $"Success: Added Binding ({srcPath} -> {destObj.GetType().Name}.{destPath}) to '{parentName}'.";
                 }
                 catch (Exception ex)
                 {
+                    session.Clear();
                     return $"Error creating binding: {ex.Message}";
                 }
             }
@@ -607,7 +465,7 @@ namespace VppDriver
                 object terminal = Activator.CreateInstance(toolType, new object[] { newToolName, dataType });
 
                 termCollection.Add((CogToolBlockTerminal)terminal);
-                CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                session.Save();
                 return $"Success: Created Terminal '{newToolName}' ({dataType.Name}) in '{parentName}'.";
             }
             return $"Error: Container type '{container.GetType().Name}' is not CogToolBlockTerminalCollection.";
@@ -629,8 +487,7 @@ namespace VppDriver
                     if (!string.IsNullOrEmpty(newToolName)) newTool.Name = newToolName;
 
                     toolCollection.Add(newTool);
-                    toolCache[newTool.Name] = newTool; // 立即进缓存
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    session.Save();
 
                     return $"Success: Created '{newTool.Name}' ({toolType.Name}) in '{parentName}'.";
                 }
@@ -687,35 +544,12 @@ namespace VppDriver
                 if (newItem != null)
                 {
                     addMethod.Invoke(container, new object[] { newItem });
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    session.Save();
                     return $"Success: Added '{newItem}' ({toolType.Name}) to '{parentName}'.";
                 }
                 else return $"Error: No matching constructor found for '{toolTypeName}' with {argCount} arguments.";
             }
             return $"Error: Container type '{container.GetType().Name}' is not supported for adding items.";
-        }
-
-        static string HandleRunTool(string name)
-        {
-            object tool = FindToolByName(name);
-            if (tool == null) return $"Error: Tool '{name}' not found.{ToolListHint()}";
-
-            if (tool is CogJob job)
-            {
-                try { job.Run(); return $"Success: CogJob '{name}' executed."; }
-                catch (Exception ex) { return $"Error running CogJob: {ex.Message}"; }
-            }
-            else if (tool is ICogTool cogTool)
-            {
-                try { cogTool.Run(); return $"Success: Tool '{name}' executed. RunStatus: {cogTool.RunStatus?.Result}"; }
-                catch (Exception ex) { return $"Error running tool: {ex.Message}"; }
-            }
-            else if (tool is CogJobManager mgr)
-            {
-                try { mgr.Run(); return $"Success: CogJobManager '{name}' executed."; }
-                catch (Exception ex) { return $"Error running CogJobManager: {ex.Message}"; }
-            }
-            return $"Error: Object '{name}' is not a runnable ICogTool or CogJob/CogJobManager.";
         }
 
         static string RemoveTool(string parentName, string toolName)
@@ -735,8 +569,7 @@ namespace VppDriver
                     if (toolToRemove is ICogTool cogTool)
                     {
                         toolCollection.Remove(cogTool);
-                        toolCache.Remove(toolName);
-                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                        session.Save();
                         return $"Success: Removed '{toolName}' from '{parentName}'.";
                     }
                     return $"Error: Object '{toolName}' is not an ICogTool.";
@@ -747,9 +580,10 @@ namespace VppDriver
             {
                 try
                 {
-                    mgr.JobRemove(toolName);
-                    toolCache.Remove(toolName);
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    if (!(toolToRemove is CogJob job) || !Enumerable.Range(0, mgr.JobCount).Any(i => ReferenceEquals(mgr.Job(i), job)))
+                        return "Error: Selected job is not in the requested manager.";
+                    mgr.JobRemove(job.Name);
+                    session.Save();
                     return $"Success: Removed CogJob '{toolName}' from '{parentName}'.";
                 }
                 catch (Exception ex) { return $"Error removing job: {ex.Message}"; }
@@ -767,7 +601,7 @@ namespace VppDriver
                 if (args != null && args.Count == 1 && args[0].ToString().Equals("CLEAR", StringComparison.OrdinalIgnoreCase))
                 {
                     bindings.Clear();
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    session.Save();
                     return $"Success: Cleared all bindings from '{parentName}'.";
                 }
 
@@ -799,7 +633,7 @@ namespace VppDriver
                     if (toRemove != null)
                     {
                         bindings.Remove(toRemove);
-                        CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                        session.Save();
                         return $"Success: Removed Binding for '{destNameOrRef}.{destPath}' from '{parentName}'.";
                     }
                     else
@@ -859,7 +693,7 @@ namespace VppDriver
                 if (targetMethod == null) return $"Error: Method '{methodName}' with {argCount} arguments not found on {methodTarget.GetType().Name}.";
 
                 object result = targetMethod.Invoke(methodTarget, methodArgs);
-                CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                session.Save();
 
                 return result != null
                     ? $"Success: Method '{methodName}' invoked. Returned: {result}"
@@ -947,7 +781,16 @@ namespace VppDriver
                 if (int.TryParse(valStr, out int iVal))
                     return Enum.ToObject(targetType, iVal);
             }
-            return Convert.ChangeType(valStr, targetType);
+            if (targetType == typeof(double) || targetType == typeof(float) || targetType == typeof(decimal))
+            {
+                // MCP always uses an ungrouped decimal. Never interpret a German
+                // decimal comma as a thousands separator on an English machine.
+                string number = valStr.Replace(',', '.');
+                if (targetType == typeof(double)) return double.Parse(number, NumberStyles.Float, CultureInfo.InvariantCulture);
+                if (targetType == typeof(float)) return float.Parse(number, NumberStyles.Float, CultureInfo.InvariantCulture);
+                return decimal.Parse(number, NumberStyles.Float, CultureInfo.InvariantCulture);
+            }
+            return Convert.ChangeType(valStr, targetType, CultureInfo.InvariantCulture);
         }
 
         static Type ResolveVisionProType(string toolTypeStr)
@@ -1034,12 +877,12 @@ namespace VppDriver
         static string HandleGetSetRequest(string mode, string toolName, string path, string val)
         {
             object tool = FindToolByName(toolName);
-            if (tool == null) return $"Error: Tool '{toolName}' not found.{ToolListHint()}";
+            if (tool == null) throw new KeyNotFoundException($"Tool '{toolName}' not found.{ToolListHint()}");
 
             string effectivePath = (path == "." || path == null) ? "" : path;
 
             if (!TryResolveProperty(tool, effectivePath, out object targetObj, out PropertyInfo prop))
-                return $"Error: Path '{path}' not found on target tool.";
+                throw new ArgumentException($"Path '{path}' not found on target tool.");
 
             if (mode == "get")
             {
@@ -1048,7 +891,7 @@ namespace VppDriver
 
                 Type t = result.GetType();
                 if (t.IsPrimitive || t.IsEnum || t == typeof(string) || t == typeof(decimal))
-                    return result.ToString();
+                    return Convert.ToString(result, CultureInfo.InvariantCulture);
 
                 StringBuilder sb = new StringBuilder();
                 sb.AppendLine($"[Structure: {t.Name}]");
@@ -1064,12 +907,10 @@ namespace VppDriver
 
                 try
                 {
-                    object safeVal;
-                    if (prop.PropertyType.IsEnum) safeVal = Enum.Parse(prop.PropertyType, val, true);
-                    else safeVal = Convert.ChangeType(val, prop.PropertyType);
+                    object safeVal = SmartParseValue(prop.PropertyType, val);
 
                     prop.SetValue(targetObj, safeVal);
-                    CogSerializer.SaveObjectToFile(vppObject, vppPath);
+                    session.Save();
                     return $"Success: Set '{path}' to '{safeVal}'";
                 }
                 catch (Exception ex)
@@ -1157,7 +998,7 @@ namespace VppDriver
                 {
                     object v = p.GetValue(instance);
                     if (v == null) valStr = "null";
-                    else if (p.PropertyType.IsPrimitive || p.PropertyType == typeof(string) || p.PropertyType.IsEnum) valStr = v.ToString();
+                    else if (p.PropertyType.IsPrimitive || p.PropertyType == typeof(string) || p.PropertyType.IsEnum) valStr = Convert.ToString(v, CultureInfo.InvariantCulture);
                     else if (v is IEnumerable en && !(v is string))
                     {
                         int c = 0; foreach (var _ in en) c++; valStr = $"[Count={c}]";
@@ -1175,85 +1016,14 @@ namespace VppDriver
         static void AppendObjectStructure(object instance, Type type, string prefix, int currentDepth, int maxDepth, StringBuilder sb)
             => AppendObjectStructure(sb, instance, type, prefix, currentDepth, maxDepth);
 
-        // =========================================================================
-        // --- 系统层：加载、遍历、缓存 ---
-        // =========================================================================
-
-        static string LoadVppFile(string path)
-        {
-            try
-            {
-                vppObject = CogSerializer.LoadObjectFromFile(path);
-                vppPath = path;
-                toolCache.Clear();
-                Traverse(vppObject, (obj, name) => { if (!toolCache.ContainsKey(name)) toolCache[name] = obj; return false; });
-
-                // 给根对象注册 <ROOT> 别名，方便 AI 引用名字为空的顶层 ToolBlock
-                if (vppObject != null && !toolCache.ContainsKey("<ROOT>"))
-                {
-                    toolCache["<ROOT>"] = vppObject;
-                }
-
-                return $"Loaded {Path.GetFileName(path)}. {toolCache.Count} tools found (root accessible as '<ROOT>').";
-            }
-            catch (Exception ex) { return $"Error: {ex.Message}"; }
-        }
-
-        // 用于 vpp_list_tools 显示原始名（可能为空）
-        static string TryGetOriginalName(object obj)
-        {
-            try
-            {
-                if (obj is ICogTool ct) return ct.Name ?? "";
-                if (obj is CogJob cj) return cj.Name ?? "";
-                var p = obj.GetType().GetProperty("Name");
-                if (p != null) return p.GetValue(obj)?.ToString() ?? "";
-            }
-            catch { }
-            return "";
-        }
-
         // 错误消息附带当前可用工具列表，让 AI 不用试错
         static string ToolListHint()
         {
-            if (toolCache.Count == 0) return " (no tools loaded - call vpp_load_file first)";
-            var keys = toolCache.Keys.Take(12).Select(k => $"'{k}'");
-            string more = toolCache.Count > 12 ? $", +{toolCache.Count - 12} more" : "";
+            var graph = session.Graph;
+            if (graph.Count == 0) return " (no tools loaded - call vpp_load_file first)";
+            var keys = graph.Keys.Take(12).Select(k => $"'{k}'");
+            string more = graph.Count > 12 ? $", +{graph.Count - 12} more" : "";
             return $" Available tools: [{string.Join(", ", keys)}{more}]";
-        }
-
-        static bool Traverse(object obj, Func<object, string, bool> action)
-        {
-            if (obj == null) return false;
-            string name = "Unnamed";
-            try
-            {
-                if (obj is ICogTool ct) name = ct.Name;
-                else if (obj is CogJob cj) name = cj.Name;
-                else { var p = obj.GetType().GetProperty("Name"); if (p != null) name = p.GetValue(obj)?.ToString() ?? "Unnamed"; }
-            }
-            catch { }
-
-            // 空名兜底：用类型名（如 <CogToolBlock>），重名时加序号
-            if (string.IsNullOrWhiteSpace(name) || name == "Unnamed")
-            {
-                string baseName = $"<{obj.GetType().Name}>";
-                name = baseName;
-                int suffix = 1;
-                while (toolCache.ContainsKey(name) && !ReferenceEquals(toolCache[name], obj))
-                {
-                    name = $"{baseName}_{suffix++}";
-                }
-            }
-
-            if (action(obj, name)) return true;
-
-            if (obj is CogJobManager m) for (int i = 0; i < m.JobCount; i++) Traverse(m.Job(i), action);
-            else if (obj is CogJob j) Traverse(j.VisionTool, action);
-            else if (obj is CogToolGroup g && g.Tools != null) foreach (ICogTool t in g.Tools) Traverse(t, action);
-            else if (obj is CogToolBlock b && b.Tools != null) foreach (ICogTool t in b.Tools) Traverse(t, action);
-            else if (obj is IEnumerable en && !(obj is string)) foreach (var item in en) if (item is ICogTool || item is CogJob) Traverse(item, action);
-            return false;
         }
 
         static CogScriptSupport GetScriptSupport(object host)
@@ -1402,12 +1172,12 @@ namespace VppDriver
 
             if (!string.IsNullOrEmpty(compilationErrors))
             {
-                msg = $"Injected into Script.Source and saved, but COMPILATION FAILED:\n{compilationErrors}";
+                msg = $"COMPILATION FAILED. Not saved:\n{compilationErrors}";
                 return false;
             }
             else
             {
-                msg = "Success & Saved. Injected into Script.Source and compiled into active assembly with no errors.";
+                msg = "No compile errors reported. Reload and verify runtime outputs.";
                 return true;
             }
         }
@@ -1447,7 +1217,7 @@ namespace VppDriver
             EnsureFullReferences(s);
 
             // 落盘，让模板持久化到 .vpp。
-            try { CogSerializer.SaveObjectToFile(vppObject, vppPath); } catch { }
+            session.Save();
 
             string header = created
                 ? "// === SCRIPT TEMPLATE CREATED ==="
@@ -1522,7 +1292,7 @@ namespace VppDriver
             }
         }
 
-        static object FindToolByName(string name) => (name != null && toolCache.TryGetValue(name, out object t)) ? t : null;
+        static object FindToolByName(string name) => session.Graph.Resolve(name)?.Tool;
         static void Log(string m) => Console.Error.WriteLine(m);
 
         private static PropertyInfo[] GetCachedProperties(Type type)
