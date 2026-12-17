@@ -43,9 +43,32 @@ python .\vpro_doc\build_kb_all.py --docs_dir "C:\path\to\VisionPro.Documentation
 
 Deploy the database beside the driver or set `VPRO_KB_DB`. Older databases
 support `kb_search` and `kb_open`, but must be rebuilt for `kb_resolve`.
-`search_terms.json` supplies German and selected Chinese aliases for English
-keywords. `doc_type` stays in force even on an OR fallback. An ambiguous API
-name requires opening the matching overload; a walkthrough is not API evidence.
+`doc_type` stays in force even on an OR fallback. An ambiguous API name
+requires opening the matching overload; a walkthrough is not API evidence.
+
+Agents find API members structurally rather than by guessing keywords:
+
+* `kb_members(type)` lists the members a type declares (from the Help IDs) with
+  C# signatures and summaries, so an agent can follow property and return types
+  from the selected tool, e.g. `CogBlobTool` → `CogBlob` → `CogBlobMeasure`.
+  Serialization, disposal and change-event plumbing is omitted.
+* `kb_search(..., namespace)` limits API results to one namespace, typically the
+  namespace of the tool type in `vpp_snapshot`. Results include `help_id`.
+* The skill tells agents to query in English and translate the engineer's words
+  themselves. `search_terms.json` remains a fallback for German and selected
+  Chinese keywords; it is not meant to grow term by term.
+
+`vpro_doc/kb_eval.json` is a retrieval benchmark of 36 tasks across Blob,
+Caliper, PMAlign, Fixture, ToolBlock, image files, histograms and graphics.
+Run it against a real index after changing retrieval:
+
+```powershell
+dotnet run --project .\tests\KbEval\KbEval.csproj -- C:\path\to\visionpro_all.db
+```
+
+It reports top-3 hits for the engineer's own wording, English keywords with and
+without the namespace scope, and the `kb_members` walk. The member choice in the
+walk is a crude word-overlap stand-in for the agent and gives a lower bound.
 
 ## Review boundary
 

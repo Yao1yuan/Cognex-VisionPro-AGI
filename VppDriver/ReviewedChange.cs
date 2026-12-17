@@ -35,7 +35,7 @@ namespace VppDriver
             {
                 case "vpp_load_file": case "vpp_list_tools": case "vpp_snapshot":
                 case "vpp_get_property": case "vpp_extract_script": case "vpp_plan_change":
-                case "kb_search": case "kb_open": case "kb_resolve": return true;
+                case "kb_search": case "kb_open": case "kb_resolve": case "kb_members": return true;
                 default: return false;
             }
         }

@@ -59,10 +59,28 @@ internal static class Program
                     cmd.CommandText = File.ReadAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory, "schema.sql")) + @"
                         INSERT INTO kb_meta VALUES ('documentation_version','9.6');
                         INSERT INTO chunks(id,doc_type,doc_title,content,source_path,help_id) VALUES
-                        (1,'api','CogBlobResult.Area','Blob area measurement','area.htm','P:Example.CogBlobResult.Area'),
+                        (1,'api','CogBlobResult.Area','Summary: Blob area measurement
+Namespace: Example
+## Syntax (C#)
+public double Area { get; }','area.htm','P:Example.CogBlobResult.Area'),
                         (2,'walkthrough','Blob tool','Area filter tutorialonly','guide.htm','guide'),
                         (3,'api','GetBlobs','filtered results','one.htm','M:Example.GetBlobs'),
-                        (4,'api','GetBlobs(Boolean)','unfiltered results','two.htm','M:Example.GetBlobs(System.Boolean)');
+                        (4,'api','GetBlobs(Boolean)','unfiltered results','two.htm','M:Example.GetBlobs(System.Boolean)'),
+                        (5,'api','CogBlobResult Class','Summary: One blob.
+Namespace: Example
+## Syntax (C#)
+[SerializableAttribute]
+public class CogBlobResult : CogBase','r.htm','T:Example.CogBlobResult'),
+                        (6,'api','Other.Filter','Blob filter elsewhere','o.htm','P:Other.Thing.Filter'),
+                        (7,'api','Nested.Size','nested','n.htm','P:Example.CogBlobResult.Nested.Size'),
+                        (8,'api','CogBlobResult Class','duplicate short name','r2.htm','T:Other.CogBlobResult'),
+                        (9,'api','CogBlobResult.GetBoundary','Summary: Boundary polygon.
+## Syntax (C#)
+public CogPolygon GetBoundary(
+	bool filtered
+)','b.htm','M:Example.CogBlobResult.GetBoundary(System.Boolean)'),
+                        (10,'api','CogBlobResult.Dispose','Summary: Release.','d.htm','M:Example.CogBlobResult.Dispose'),
+                        (11,'api','CogBlobResult.SfArea','Summary: State flag.','s.htm','F:Example.CogBlobResult.SfArea');
                         INSERT INTO api_symbols VALUES ('CogBlobResult.Area',1),('GetBlobs',3),('GetBlobs',4),
                             ('M:Example.GetBlobs(System.Boolean)',4);
                         INSERT INTO chunks_fts(chunks_fts) VALUES ('rebuild');";
@@ -79,6 +97,7 @@ internal static class Program
             Check((string)JObject.FromObject(KnowledgeBase.Resolve("GetBlobs"))["status"] == "ambiguous" &&
                 (int)JObject.FromObject(KnowledgeBase.Resolve("M:Example.GetBlobs(System.Boolean)"))["matches"][0]["id"] == 4 &&
                 (string)JObject.FromObject(KnowledgeBase.Resolve("Missing"))["status"] == "not_found", "overloads, exact Help ID and unresolved symbols");
+            CheckMembersAndNamespace();
         }
         finally
         {
@@ -86,6 +105,34 @@ internal static class Program
             SqliteConnection.ClearAllPools();
             File.Delete(db);
         }
+    }
+
+    private static void CheckMembersAndNamespace()
+    {
+        var all = KnowledgeBase.Search("blob", 8, "api").Select(r => (int)r["id"]).ToList();
+        var scoped = KnowledgeBase.Search("blob", 8, "api", "Example").Select(r => (int)r["id"]).ToList();
+        Check(all.Contains(6) && scoped.Contains(1) && !scoped.Contains(6), "namespace scope removes API pages from other namespaces");
+        Check(KnowledgeBase.Search("blob", 8, null, "Example").Any(r => (int)r["id"] == 2), "namespace scope keeps walkthroughs");
+        Check((string)KnowledgeBase.Search("area", 8, "api").Single()["help_id"] == "P:Example.CogBlobResult.Area", "search results carry the Help ID");
+        bool rejected = false;
+        try { KnowledgeBase.Search("blob", 8, "api", "Example%"); } catch (ArgumentException) { rejected = true; }
+        Check(rejected, "namespace must be a plain dotted name");
+
+        Check((string)JObject.FromObject(KnowledgeBase.Members("CogBlobResult", null))["status"] == "ambiguous", "ambiguous short type name lists candidates");
+        var listing = JObject.FromObject(KnowledgeBase.Members("T:Example.CogBlobResult", null));
+        var names = listing["members"].Select(m => (string)m["name"]).ToList();
+        Check((string)listing["status"] == "ok" && (string)listing["declaration"] == "public class CogBlobResult : CogBase"
+            && (string)listing["summary"] == "One blob.", "type declaration without attributes, and summary");
+        Check(names.SequenceEqual(new[] { "Area", "GetBoundary" }) && (int)listing["omitted_infrastructure"] == 2,
+            "declared members only; nested type members, Dispose and Sf flags omitted");
+        var boundary = listing["members"].Single(m => (string)m["name"] == "GetBoundary");
+        Check((string)boundary["signature"] == "CogPolygon GetBoundary(bool filtered)" && ((string)boundary["help_id"]).StartsWith("M:")
+            && (string)listing["members"][0]["signature"] == "double Area { get; }", "multi-line signatures are joined, properties first");
+        Check(JObject.FromObject(KnowledgeBase.Members("Example.CogBlobResult", "property"))["members"].Count() == 1, "kind filter");
+        Check((string)JObject.FromObject(KnowledgeBase.Members("NoSuchType", null))["status"] == "not_found", "unknown type is not_found");
+        rejected = false;
+        try { KnowledgeBase.Members("Cog'Blob", null); } catch (ArgumentException) { rejected = true; }
+        Check(rejected, "type name must be a plain dotted name");
     }
 
     private static void CheckFilterConflicts()

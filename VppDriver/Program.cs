@@ -221,7 +221,8 @@ namespace VppDriver
                 new { name = "vpp_invoke_method", description = "Invoke a method on a tool or property.", inputSchema = new { type = "object", properties = new { tool_name = new { type = "string" }, path = new { type = "string", description = "Path to the object (e.g. '.', 'RunParams', 'Results')" }, method_name = new { type = "string" }, args = new { type = "array", items = new { type = "string" }, description = "Method arguments" } }, required = new[] { "tool_name", "path", "method_name" } } },
 
                 // --- 新增：知识库检索工具 ---
-                new { name = "kb_search", description = "Search the offline manual by German or English keywords. doc_type is a strict filter.", inputSchema = new { type = "object", properties = new { query = new { type = "string" }, limit = new { type = "integer" }, doc_type = new { type = "string", @enum = new[] { "walkthrough", "api" } } }, required = new[] { "query" } } },
+                new { name = "kb_search", description = "Search the offline manual with English VisionPro keywords. doc_type is a strict filter. namespace (e.g. Cognex.VisionPro.Blob, from the selected tool's type) limits API results to that namespace.", inputSchema = new { type = "object", properties = new { query = new { type = "string" }, limit = new { type = "integer" }, doc_type = new { type = "string", @enum = new[] { "walkthrough", "api" } }, @namespace = new { type = "string", description = "Optional .NET namespace for API results" } }, required = new[] { "query" } } },
+                new { name = "kb_members", description = "List the members a VisionPro type declares, with C# signatures and summaries. Walk from a tool type to its parameters, e.g. CogBlobTool -> CogBlob -> CogBlobMeasure. Accepts a short or full type name.", inputSchema = new { type = "object", properties = new { type = new { type = "string" }, kind = new { type = "string", @enum = new[] { "property", "method", "field", "event", "type" } } }, required = new[] { "type" } } },
                 new { name = "kb_resolve", description = "Resolve an exact API Help ID, qualified symbol or Type.Member. Never substitutes tutorials. Open matches with kb_open.", inputSchema = new { type = "object", properties = new { symbol = new { type = "string" } }, required = new[] { "symbol" } } },
                 new { name = "kb_open", description = "Open a chunk by id.", inputSchema = new { type = "object", properties = new { id = new { type = "integer" } }, required = new[] { "id" } } }
             };
@@ -291,10 +292,13 @@ namespace VppDriver
                             string query = args?["query"]?.ToString();
                             int limit = args?["limit"]?.ToObject<int>() ?? 8;
                             string docType = args?["doc_type"]?.ToString();
-                            var searchResults = KnowledgeBase.Search(query, limit, docType);
+                            var searchResults = KnowledgeBase.Search(query, limit, docType, args?["namespace"]?.ToString());
                             output = JsonConvert.SerializeObject(searchResults, Newtonsoft.Json.Formatting.Indented);
                             break;
                         }
+                    case "kb_members":
+                        output = JsonConvert.SerializeObject(KnowledgeBase.Members((string)args?["type"], (string)args?["kind"]));
+                        break;
                     case "kb_resolve":
                         output = JsonConvert.SerializeObject(KnowledgeBase.Resolve((string)args?["symbol"]));
                         break;
