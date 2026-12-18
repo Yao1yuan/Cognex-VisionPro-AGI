@@ -101,6 +101,26 @@ namespace VppDriver
             ProjectGraph.Release(old);
         }
 
+        /// <summary>
+        /// Discards in-memory edits after a failed operation by loading the last saved file, so the
+        /// agent can continue instead of finding an empty session. Returns a note for the reply.
+        /// </summary>
+        internal string Reload()
+        {
+            string path = file;
+            if (path == null) return "No project was loaded.";
+            try
+            {
+                Load(path);
+                return "The project was reloaded from the last saved state; earlier successful edits are kept.";
+            }
+            catch (Exception ex)
+            {
+                Clear();
+                return $"Reloading {Path.GetFileName(path)} failed ({ex.Message}); call vpp_load_file.";
+            }
+        }
+
         public void Dispose() => Clear();
     }
 }

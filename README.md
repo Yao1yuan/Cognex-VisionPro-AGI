@@ -109,7 +109,17 @@ walk is a crude word-overlap stand-in for the agent and gives a lower bound.
   structure and evaluates isolated Blob copies. The desktop binds the evidence
   to the run ID and checks file revisions before replacement. This is not a
   production validation of downstream tools or scripts.
-* Standalone MCP clients without `--review` retain direct write access.
+* Standalone MCP clients without `--review` retain direct write access. For building:
+  `vpp_add_terminal` takes the ToolBlock with `tool_type` `Input`/`Output`;
+  `vpp_add_binding` takes `[source, source path, destination, destination path]`, accepts
+  `Inputs.Name`/`Outputs.Name` and stores the binding on the destination (a ToolBlock output
+  on its Outputs collection). A result binding added before the first run is kept with a note;
+  an invalid path, a failed script injection or a failed binding reloads the last saved project
+  instead of unloading it. Property paths may call parameterless `Get*()` methods
+  (`Results.GetBlobs().Item[0].Area`); no other method can run from a path.
+  `vpp_run_series` runs a ToolBlock or tool on every image of an `.idb`/`.cdb`, file or folder
+  (colour converted to grey by default) and returns outputs per image and a summary, without
+  saving; it needs `confirm_external` and is not in the review manifest.
   `vpp_run_tool` requires separate `confirm_external` authorization for non-Blob
   targets. `Reject` is a completed negative inspection, not an execution error.
 
@@ -117,8 +127,13 @@ walk is a crude word-overlap stand-in for the agent and gives a lower bound.
 
 ```powershell
 dotnet run --project .\tests\BlobArea\BlobArea.csproj
+python .\tests\McpEdit\check_edit_tools.py        # after building VppDriver Release x64
 python -m unittest discover -s .\vpro_doc -p "test_*.py"
 ```
+
+`tests/McpEdit` builds a ToolBlock from scratch through the built driver with the argument
+forms agents use, checks recovery after failed edits and runs `vpp_run_series` on a synthetic
+image database.
 
 The harness creates synthetic projects, publishes and reloads proposals,
 checks candidate files and rejects stale revisions. It also builds a temporary

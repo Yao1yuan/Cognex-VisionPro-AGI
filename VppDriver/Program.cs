@@ -166,7 +166,7 @@ namespace VppDriver
                             if (host == null) { output = $"Error: Tool '{args?["tool_name"]}' not found.{ToolListHint()}"; isErr = true; break; }
                             bool ok = TrySetScriptCode(host, args?["code"]?.ToString() ?? "", out string msg);
                             if (ok) { session.Save(); output = "Success & Saved. " + msg; }
-                            else { session.Clear(); output = "Failed. " + msg + " Reload the project."; isErr = true; }
+                            else { output = "Failed. " + msg + " " + session.Reload(); isErr = true; }
                             break;
                         }
                     case "vpp_create_script":
@@ -186,6 +186,12 @@ namespace VppDriver
                         var run = RunReport.Execute(FindToolByName((string)args?["tool_name"]), args?["confirm_external"]?.Type == JTokenType.Boolean && (bool)args["confirm_external"]);
                         isErr = run.Failed;
                         output = JsonConvert.SerializeObject(run);
+                        break;
+                    case "vpp_run_series":
+                        if (!(args?["confirm_external"]?.Type == JTokenType.Boolean && (bool)args["confirm_external"]))
+                            throw new InvalidOperationException("Confirm external effects, including scripts, with confirm_external before running a series.");
+                        output = SeriesRunner.Run(FindToolByName((string)args?["tool_name"]), (string)args?["images"], (string)args?["input"],
+                            args?["grey"]?.Type != JTokenType.Boolean || (bool)args["grey"]).ToString(Formatting.None);
                         break;
                     case "vpp_remove_tool": output = RemoveTool(args?["parent_name"]?.ToString(), args?["tool_name"]?.ToString()); break;
                     case "vpp_remove_binding": output = RemoveDataBinding(args?["parent_name"]?.ToString(), args?["args"] as JArray); break;
@@ -224,8 +230,9 @@ namespace VppDriver
             }
             catch (Exception ex)
             {
-                if (session.Review == null && (name == "vpp_inject_script" || name == "vpp_create_script")) session.Clear();
                 output = ex.Message;
+                // Discard a half-applied script, keep the last saved project loaded.
+                if (session.Review == null && (name == "vpp_inject_script" || name == "vpp_create_script")) output += " " + session.Reload();
                 isErr = true;
             }
             return new { content = new[] { new { type = "text", text = output } }, isError = isErr };

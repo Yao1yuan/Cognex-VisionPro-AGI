@@ -125,6 +125,28 @@ SDK symbol and reference. After injection check compilation, reload the saved
 copy, re-identify the host and verify the run and outputs. Never use raw writes
 or `vpp_invoke_method` to bypass review. A copy does not isolate hardware or I/O.
 
+## Building an application (direct-edit hosts only)
+
+Only on hosts that offer `vpp_add_tool` and have approved the edits.
+
+1. Solve the task with standard tools configured through properties and bindings:
+   Caliper for edges and counting along a line, PMAlign + Fixture for part pose,
+   Blob for features, FindLine/FindCircle for geometry. Look up the tool with
+   `kb_search` before choosing one. Use a script only to combine or format results
+   or for what no tool does; never reimplement image processing on pixels.
+2. Wire with the tools, not with script code where a binding works:
+   `vpp_add_terminal` with parent_name = ToolBlock, tool_type = `Input`/`Output`;
+   `vpp_add_binding` with args `[source, source path, destination, destination path]`,
+   terminals as `Inputs.Name` / `Outputs.Name`, results as e.g. `Results.Item[0].GetPose()`
+   or `Results.GetBlobs().Count`. A result binding added before the first run is kept.
+   Read results with `vpp_get_property`, e.g. `Results.GetBlobs().Item[0].Area`.
+3. Verify on the whole series before finishing: `vpp_run_series` with the image
+   database or folder the engineer named. Compare every image with what it shows,
+   fix the configuration and rerun until the outputs agree or the limit is clear.
+   Report the per-image outputs. One stored image is not a verification.
+4. After `vpp_inject_script` check the compile result. A failed edit reloads the last
+   saved project; inspect again instead of repeating the same call.
+
 ## Results / Prüfergebnisse
 
 Report measured results, not assumptions. For authorized `vpp_run_tool` calls,

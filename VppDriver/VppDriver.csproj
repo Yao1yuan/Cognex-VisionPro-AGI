@@ -62,6 +62,10 @@
       <HintPath>C:\Program Files\Cognex\VisionPro\ReferencedAssemblies\Cognex.VisionPro.CalibFix.dll</HintPath>
       <Private>False</Private>
     </Reference>
+    <Reference Include="Cognex.VisionPro.ImageFile">
+      <HintPath>C:\Program Files\Cognex\VisionPro\ReferencedAssemblies\Cognex.VisionPro.ImageFile.dll</HintPath>
+      <Private>False</Private>
+    </Reference>
     <Reference Include="Cognex.VisionPro.Caliper">
       <HintPath>C:\Program Files\Cognex\VisionPro\ReferencedAssemblies\Cognex.VisionPro.Caliper.dll</HintPath>
       <Private>False</Private>
@@ -149,6 +153,7 @@
     <Compile Include="PropertyPath.cs" />
     <Compile Include="ToolInspector.cs" />
     <Compile Include="ReviewedSetting.cs" />
+    <Compile Include="SeriesRunner.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>

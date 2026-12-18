@@ -13,84 +13,120 @@ using System.IO;
 using System.Linq;
 using System.Reflection;
 using System.Text;
+using System.Text.RegularExpressions;
 namespace VppDriver
 {
     // Direct-edit operations (tools, terminals, bindings, items, methods). Not available in review mode.
     partial class Program
     {
+        const string BindingHint = " Bindings: args = [source tool, source path, destination tool, destination path], e.g."
+            + " [\"Task\", \"Inputs.InputImage\", \"Locator\", \"InputImage\"] or [\"Locator\", \"Results.Item[0].GetPose()\", \"Fixture\", \"RunParams.UnfixturedFromFixturedTransform\"]"
+            + " or [\"Blobs\", \"Results.GetBlobs().Count\", \"Task\", \"Outputs.Count\"]. The binding is stored on the destination; target_name is optional.";
+
+        // A ToolBlock terminal by "Inputs.X", "Outputs.X" or a bare name that is unique across both.
+        static CogToolBlockTerminal Terminal(CogToolBlock block, string path, out bool output, out string error)
+        {
+            output = false; error = null;
+            string name = path;
+            bool? wantOutput = null;
+            if (path.StartsWith("Inputs.", StringComparison.Ordinal) && !path.StartsWith("Inputs.Item[", StringComparison.Ordinal)) { name = path.Substring(7); wantOutput = false; }
+            else if (path.StartsWith("Outputs.", StringComparison.Ordinal) && !path.StartsWith("Outputs.Item[", StringComparison.Ordinal)) { name = path.Substring(8); wantOutput = true; }
+            var input = wantOutput == true ? null : block.Inputs.Cast<CogToolBlockTerminal>().FirstOrDefault(t => t.Name == name);
+            var outputTerminal = wantOutput == false ? null : block.Outputs.Cast<CogToolBlockTerminal>().FirstOrDefault(t => t.Name == name);
+            if (input != null && outputTerminal != null) { error = $"'{name}' is both an input and an output of '{block.Name}'. Write Inputs.{name} or Outputs.{name}."; return null; }
+            if (wantOutput != null && input == null && outputTerminal == null)
+                error = $"'{block.Name}' has no {(wantOutput == true ? "output" : "input")} terminal '{name}'.";
+            output = outputTerminal != null;
+            return outputTerminal ?? input;
+        }
+
         static string CreateDataBinding(string parentName, JArray constructorArgs)
         {
-            if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
+            if (constructorArgs == null || constructorArgs.Count != 4)
+                return "Error: DataBinding requires 4 arguments." + BindingHint;
+            object srcObj = FindToolByName(constructorArgs[0].ToString());
+            if (srcObj == null) return $"Error: Source tool '{constructorArgs[0]}' not found.{ToolListHint()}{BindingHint}";
+            string srcPath = constructorArgs[1].ToString();
+            object destObj = FindToolByName(constructorArgs[2].ToString());
+            if (destObj == null) return $"Error: Destination tool '{constructorArgs[2]}' not found.{ToolListHint()}{BindingHint}";
+            string destPath = constructorArgs[3].ToString();
 
-            if (container is CogDataBindingsCollection bindings)
+            // A ToolBlock output is written by a binding on the Outputs collection (a tool of its own),
+            // an input by a binding on the block. Terminal paths use the terminal ID, as QuickBuild does.
+            object owner = destObj;
+            if (destObj is CogToolBlock destBlock)
             {
-                if (constructorArgs == null || constructorArgs.Count != 4)
-                    return "Error: DataBinding requires 4 arguments (SourceObj, SourcePath, DestObj, DestPath).";
-
-                try
-                {
-                    object srcObj = FindToolByName(constructorArgs[0].ToString());
-                    if (srcObj == null) return "Error: Source tool not found." + ToolListHint();
-                    string srcPath = constructorArgs[1].ToString();
-                    object destObj = FindToolByName(constructorArgs[2].ToString());
-                    if (destObj == null) return "Error: Destination tool not found." + ToolListHint();
-                    string destPath = constructorArgs[3].ToString();
-
-                    // 🔥 --- SMART TERMINAL RESOLVER (User Request) --- 🔥
-                    // 1. Resolve DESTINATION Terminal (Inputs.Item["GUID"].Value)
-                    if (destObj is CogToolBlock destBlock)
-                    {
-                        foreach (CogToolBlockTerminal term in destBlock.Inputs)
-                        {
-                            if (term.Name == destPath)
-                            {
-                                destPath = $"Inputs.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
-                                break;
-                            }
-                        }
-                    }
-
-                    if (!ReferenceEquals(bindings.Parent, destObj))
-                        return "Error: The binding collection must belong to the destination object.";
-
-                    // An external connection reads Outputs. An internal connection
-                    // may instead forward this block's Inputs to a child tool.
-                    if (srcObj is CogToolBlock srcBlock)
-                    {
-                        var output = srcBlock.Outputs.Cast<CogToolBlockTerminal>().FirstOrDefault(t => t.Name == srcPath);
-                        var input = srcBlock.Inputs.Cast<CogToolBlockTerminal>().FirstOrDefault(t => t.Name == srcPath);
-                        if (input != null && output != null)
-                            return "Error: Ambiguous terminal. Specify the full Inputs or Outputs path.";
-                        var term = output ?? input;
-                        if (term != null)
-                        {
-                            var direction = output == null ? "Inputs" : "Outputs";
-                            srcPath = $"{direction}.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
-                        }
-                    }
-
-                    var added = bindings.IndexOf(destPath) >= 0
-                        ? bindings.Replace(destPath, srcObj, srcPath) : bindings.Add(destPath, srcObj, srcPath);
-                    if (added.UpdateException != null)
-                        throw new InvalidOperationException("Binding update failed: " + added.UpdateException.Message);
-                    session.Save();
-                    return $"Success: Added Binding ({srcPath} -> {destObj.GetType().Name}.{destPath}) to '{parentName}'.";
-                }
-                catch (Exception ex)
-                {
-                    session.Clear();
-                    return $"Error creating binding: {ex.Message}";
-                }
+                var term = Terminal(destBlock, destPath, out bool isOutput, out string error);
+                if (error != null) return "Error: " + error + BindingHint;
+                if (term != null && isOutput) { owner = destBlock.Outputs; destPath = $"Item[\"{term.ID}\"].Value.({term.ValueType.FullName})"; }
+                else if (term != null) destPath = $"Inputs.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
             }
-            return $"Error: Container type '{container.GetType().Name}' is not CogDataBindingsCollection.";
+            if (srcObj is CogToolBlock srcBlock)
+            {
+                var term = Terminal(srcBlock, srcPath, out bool isOutput, out string error);
+                if (error != null) return "Error: " + error + BindingHint;
+                if (term != null) srcPath = $"{(isOutput ? "Outputs" : "Inputs")}.Item[\"{term.ID}\"].Value.({term.ValueType.FullName})";
+            }
+            if (!(owner is ICogTool ownerTool) || ownerTool.DataBindings == null)
+                return $"Error: '{constructorArgs[2]}' ({destObj.GetType().Name}) cannot hold data bindings.{BindingHint}";
+            var bindings = ownerTool.DataBindings;
+            try
+            {
+                var added = bindings.IndexOf(destPath) >= 0
+                    ? bindings.Replace(destPath, srcObj, srcPath) : bindings.Add(destPath, srcObj, srcPath);
+                // Before the source runs, Results and similar values are null: VisionPro reports
+                // "'Results' is Nothing". That binding is valid; an unknown member is "is invalid".
+                string pending = null;
+                if (added.UpdateException != null)
+                {
+                    string why = added.UpdateException.Message;
+                    if (why.IndexOf(" is Nothing", StringComparison.OrdinalIgnoreCase) < 0)
+                        throw new InvalidOperationException("Binding update failed: " + why);
+                    pending = $" The source value is not available yet ({why}); run the ToolBlock and check the destination.";
+                }
+                session.Save();
+                return $"Success: Added Binding ({constructorArgs[0]}.{srcPath} -> {constructorArgs[2]}.{destPath}).{pending}";
+            }
+            catch (Exception ex)
+            {
+                // The collection may hold the rejected binding; return to the last saved project.
+                return $"Error creating binding: {ex.Message} {session.Reload()}{BindingHint}";
+            }
         }
 
         static string CreateTerminal(string parentName, string toolTypeName, string newToolName, JArray constructorArgs)
         {
-            if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg;
+            // Accept the forms agents try first: parent "Task" + tool_type "Output", or parent "Task.Outputs".
+            string direction = null;
+            string blockName = parentName ?? "";
+            foreach (string suffix in new[] { ".Inputs", ".Outputs" })
+                if (blockName.EndsWith(suffix, StringComparison.OrdinalIgnoreCase))
+                {
+                    direction = suffix.Substring(1);
+                    blockName = blockName.Substring(0, blockName.Length - suffix.Length);
+                }
+            string kind = (toolTypeName ?? "").Trim();
+            if (Regex.IsMatch(kind, "^(Input|Inputs|InputTerminal)$", RegexOptions.IgnoreCase)) direction = "Inputs";
+            else if (Regex.IsMatch(kind, "^(Output|Outputs|OutputTerminal)$", RegexOptions.IgnoreCase)) direction = "Outputs";
+            if (direction != null && FindToolByName(blockName) is CogToolBlock block)
+            {
+                if (string.IsNullOrWhiteSpace(newToolName)) return "Error: new_tool_name is the terminal name.";
+                if (constructorArgs == null || constructorArgs.Count < 1)
+                    return "Error: args must hold the terminal data type, e.g. [\"System.Int32\"] or [\"Cognex.VisionPro.ICogImage\"].";
+                string typeName = constructorArgs[0].ToString();
+                Type valueType = ResolveVisionProType(typeName);
+                if (valueType == null) return $"Error: Could not resolve terminal data type '{typeName}'.{TypeCandidatesHint(typeName)}";
+                var terminals = direction == "Inputs" ? block.Inputs : block.Outputs;
+                if (terminals.Cast<CogToolBlockTerminal>().Any(t => t.Name == newToolName))
+                    return $"Error: '{blockName}' already has an {direction.TrimEnd('s').ToLowerInvariant()} terminal '{newToolName}'.";
+                terminals.Add(new CogToolBlockTerminal(newToolName, valueType));
+                session.Save();
+                return $"Success: Created {direction.TrimEnd('s').ToLowerInvariant()} terminal '{newToolName}' ({valueType.Name}) on '{blockName}'.";
+            }
 
+            if (!TryResolveContainer(parentName, out object container, out string errorMsg)) return errorMsg + TerminalHint;
             Type toolType = ResolveVisionProType(toolTypeName);
-            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.{TypeCandidatesHint(toolTypeName)}";
+            if (toolType == null) return $"Error: Could not resolve type '{toolTypeName}'.{TypeCandidatesHint(toolTypeName)}{TerminalHint}";
 
             if (container is CogToolBlockTerminalCollection termCollection)
             {
@@ -108,8 +144,10 @@ namespace VppDriver
                 session.Save();
                 return $"Success: Created Terminal '{newToolName}' ({dataType.Name}) in '{parentName}'.";
             }
-            return $"Error: Container type '{container.GetType().Name}' is not CogToolBlockTerminalCollection.";
+            return $"Error: Container type '{container.GetType().Name}' is not CogToolBlockTerminalCollection.{TerminalHint}";
         }
+
+        const string TerminalHint = " Terminals: parent_name = ToolBlock name, tool_type = \"Input\" or \"Output\", new_tool_name = terminal name, args = [data type].";
 
         static string CreateStandardTool(string parentName, string toolTypeName, string newToolName)
         {
@@ -335,8 +373,10 @@ namespace VppDriver
                 object result = targetMethod.Invoke(methodTarget, methodArgs);
                 session.Save();
 
+                if (result is ICollection items)
+                    return $"Success: Method '{methodName}' invoked. Returned {result.GetType().Name} with Count={items.Count}. Read items with vpp_get_property, e.g. path \"{(string.IsNullOrEmpty(effectivePath) ? "" : effectivePath + ".")}{methodName}().Item[0]\" for parameterless Get* methods.";
                 return result != null
-                    ? $"Success: Method '{methodName}' invoked. Returned: {result}"
+                    ? $"Success: Method '{methodName}' invoked. Returned: {ToolInspector.Format(result)}"
                     : $"Success: Method '{methodName}' invoked successfully.";
             }
             catch (Exception ex)

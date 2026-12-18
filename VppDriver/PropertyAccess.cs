@@ -263,6 +263,12 @@ namespace VppDriver
                     current = found;
                     if (i == parts.Length - 1) { targetObj = current; targetProp = null; return true; }
                 }
+                else if (part.EndsWith("()"))
+                {
+                    if (!PropertyPath.TryCallGetter(current, part, out object found)) return false;
+                    current = found;
+                    if (i == parts.Length - 1) { targetObj = current; targetProp = null; return true; }
+                }
                 else
                 {
                     PropertyInfo p = current.GetType().GetProperty(part, flags);

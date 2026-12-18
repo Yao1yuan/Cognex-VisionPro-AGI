@@ -107,5 +107,24 @@ namespace VppDriver
         private static PropertyInfo Indexer(object collection, Type keyType) =>
             collection.GetType().GetProperties(BindingFlags.Public | BindingFlags.Instance)
                 .FirstOrDefault(p => p.Name == "Item" && p.GetIndexParameters() is var ps && ps.Length == 1 && ps[0].ParameterType == keyType);
+
+        /// <summary>
+        /// Calls a parameterless <c>Get…()</c> segment such as <c>GetPose()</c> or <c>GetBlobs()</c>, the
+        /// syntax VisionPro uses in binding paths. Only query methods named Get* are allowed, so a path
+        /// can never run, train or change a tool.
+        /// </summary>
+        internal static bool TryCallGetter(object current, string part, out object found)
+        {
+            found = null;
+            if (current == null || !part.EndsWith("()", StringComparison.Ordinal)) return false;
+            string name = part.Substring(0, part.Length - 2);
+            if (!name.StartsWith("Get", StringComparison.Ordinal) || name.Length == 3) return false;
+            var method = current.GetType().GetMethods(BindingFlags.Public | BindingFlags.Instance)
+                .FirstOrDefault(m => m.Name == name && m.GetParameters().Length == 0 && m.ReturnType != typeof(void));
+            if (method == null) return false;
+            try { found = method.Invoke(current, null); }
+            catch (TargetInvocationException) { return false; }
+            return true;
+        }
     }
 }
