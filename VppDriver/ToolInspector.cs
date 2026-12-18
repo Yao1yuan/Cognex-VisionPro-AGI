@@ -66,6 +66,21 @@ namespace VppDriver
             return output;
         }
 
+        /// <summary>The tool-specific settings only, for comparing a tool before and after a change.</summary>
+        internal static JArray Parameters(object tool)
+        {
+            var p = new Params();
+            var ignored = new JObject();
+            switch (tool)
+            {
+                case CogBlobTool blob: Blob(blob, p, ignored); break;
+                case CogPMAlignTool pm: PMAlign(pm, p, ignored); break;
+                case CogCaliperTool caliper: Caliper(caliper, p, ignored); break;
+                case CogFixtureTool fixture: Fixture(fixture, p); break;
+            }
+            return p.List;
+        }
+
         // ---------- Blob ----------
 
         private static readonly string[] Thresholding =

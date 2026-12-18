@@ -87,9 +87,22 @@ walk is a crude word-overlap stand-in for the agent and gives a lower bound.
   states the condition, `depends_on` and `active` for the current mode.
   Angles are radians with `value_deg`. Other tool types return the common part
   and a hint to use `kb_members`.
-* `vpp_plan_change` takes `revision`, `tool_id`, `selected_space`, `comparison`
-  (`gte` or `gt`) and `minimum_area` (JSON number). It creates one proposal, not
-  a modified VPP. No job, camera, generic method or injected script can be run
+* `vpp_plan_change` creates one proposal, not a modified VPP. Each `kind`
+  (`ReviewedSetting.cs`) validates the request, applies it to the staged copy,
+  checks the saved copy and runs an isolated before/after trial:
+  * `blob_area` (default without `kind`): `selected_space`, `comparison`
+    (`gte` or `gt`) and `minimum_area` (JSON number).
+  * `blob_threshold`: `value`, integer 0–65535 for `HardFixedThreshold`. Rejected
+    unless `SegmentationParams.Mode` is `HardFixedThreshold`.
+  * `pmalign_accept`: `value` 0–1 for `AcceptThreshold`. Requires a trained pattern.
+    Scores are reported, not asserted; the Help says PMAlign may return instances
+    slightly below the threshold.
+  * `caliper_contrast`: `value` 0–255 for `ContrastThreshold`. The trial checks that
+    every edge exceeds the value (Help: only edges with greater contrast are considered).
+
+  Every kind needs a saved input image and is rejected when the value is
+  unchanged or a binding drives the setting. Staging fails if any other setting
+  reported by `vpp_inspect` changed or if the saved tool differs from the applied one. No job, camera, generic method or injected script can be run
   through the review tool list.
 * The desktop starts a separate `--stage` worker after confirmation. It checks
   the reviewed settings, saves and reloads a sibling candidate, compares the
@@ -111,6 +124,8 @@ The harness creates synthetic projects, publishes and reloads proposals,
 checks candidate files and rejects stale revisions. It also builds a temporary
 SQLite FTS5 index from the shared schema and compares German and English
 queries. It does not open a customer project or run a job.
+Reviewed kinds are staged on synthetic Blob and Caliper images with known grey
+values and contrasts, and `pmalign_accept` on the sample's trained PMAlign tool.
 `vpp_inspect` is checked on synthetic Blob, PMAlign, Caliper, Fixture and ToolBlock
 objects and on every node of the QuickBuild "Count holes" sample (override with
 `VPRO_SAMPLE`): mode dependencies, that every path resolves to the reported value,

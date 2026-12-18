@@ -6,7 +6,7 @@ using Newtonsoft.Json.Linq;
 
 namespace VppDriver
 {
-    internal sealed class BlobArea
+    internal sealed class BlobArea : ReviewedSetting
     {
         private readonly CogBlobTool tool;
         private readonly CogBlobMeasure existing;
@@ -74,13 +74,16 @@ namespace VppDriver
             return value == 0 ? double.Epsilon : BitConverter.Int64BitsToDouble(BitConverter.DoubleToInt64Bits(value) + 1);
         }
 
-        internal object Proposed => new
+        internal override string[] Paths => new[] { "RunParams.RunTimeMeasures" };
+        internal override object Before => Describe(tool);
+        internal override string Risk => "Changes filtered Blob results and downstream decisions. Only this offline Blob is verified; no job is run.";
+        internal override object After => new
         {
             measure = "Area", mode = "Filter", filter = "IncludeBlobsInRange",
             low, high, comparison = strict ? "gt" : "gte", minimum_area = minimum
         };
 
-        internal void Apply()
+        internal override void Apply()
         {
             var measure = existing ?? new CogBlobMeasure { Measure = CogBlobMeasureConstants.Area };
             measure.FilterMode = CogBlobFilterModeConstants.IncludeBlobsInRange;
@@ -90,8 +93,9 @@ namespace VppDriver
             if (existing == null) tool.RunParams.RunTimeMeasures.Add(measure);
         }
 
-        internal void CheckSaved(CogBlobTool saved)
+        internal override void CheckSaved(object savedTool)
         {
+            var saved = (CogBlobTool)savedTool;
             var area = Measures(saved).Single();
             if (area.Mode != CogBlobMeasureModeConstants.Filter ||
                 area.FilterMode != CogBlobFilterModeConstants.IncludeBlobsInRange ||
@@ -102,11 +106,12 @@ namespace VppDriver
                 throw new InvalidDataException("The saved filter, connectivity or coordinate space did not round-trip.");
         }
 
-        internal CogBlobTool Baseline() => OfflineCopy(tool);
+        internal override object Baseline() => OfflineCopy(tool);
 
-        internal RunReport Verify(CogBlobTool control, CogBlobTool saved, string evidence, out RunReport before)
+        internal override RunReport Verify(object baseline, object savedTool, string evidence, out RunReport before)
         {
-            using (var trial = OfflineCopy(saved))
+            var control = (CogBlobTool)baseline;
+            using (var trial = OfflineCopy((CogBlobTool)savedTool))
             {
                 before = Run(control);
                 // Remove just the old area criterion on the control. Other active

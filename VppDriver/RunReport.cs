@@ -4,6 +4,8 @@ using System.Linq;
 using System.Threading.Tasks;
 using Cognex.VisionPro;
 using Cognex.VisionPro.Blob;
+using Cognex.VisionPro.Caliper;
+using Cognex.VisionPro.PMAlign;
 using Cognex.VisionPro.QuickBuild;
 using Newtonsoft.Json;
 
@@ -66,6 +68,36 @@ namespace VppDriver
                         area = b.Area, x = b.CenterOfMassX, y = b.CenterOfMassY
                     }).ToArray(),
                     truncated = blobs.Count > 100
+                };
+            }
+            else if (tool is CogPMAlignTool pm && pm.Results != null)
+            {
+                var found = pm.Results;
+                measurements = new
+                {
+                    count = found.Count,
+                    selected_space = pm.InputImage?.SelectedSpaceName,
+                    results = Enumerable.Range(0, Math.Min(found.Count, 100)).Select(i => found[i]).Select(r =>
+                    {
+                        var pose = r.GetPose();
+                        return new { score = r.Score, x = pose?.TranslationX, y = pose?.TranslationY, rotation = pose?.Rotation };
+                    }).ToArray(),
+                    truncated = found.Count > 100
+                };
+            }
+            else if (tool is CogCaliperTool caliper && caliper.Results != null)
+            {
+                var found = caliper.Results;
+                measurements = new
+                {
+                    count = found.Count,
+                    selected_space = caliper.InputImage?.SelectedSpaceName,
+                    results = Enumerable.Range(0, Math.Min(found.Count, 100)).Select(i => found[i]).Select(r => new
+                    {
+                        score = r.Score, x = r.PositionX, y = r.PositionY, width = r.Width,
+                        edge0_contrast = r.Edge0?.Contrast, edge1_contrast = r.Edge1?.Contrast
+                    }).ToArray(),
+                    truncated = found.Count > 100
                 };
             }
             Record = tool.CreateLastRunRecord();

@@ -42,6 +42,7 @@ internal static partial class Program
         CheckKnowledgeIndex();
         CheckPropertyPaths();
         CheckInspector();
+        CheckReviewKinds();
         using (var empty = new CogBlobTool())
             Check(RunReport.Execute(empty, false).Failed, "missing input is not a successful inspection");
     }
