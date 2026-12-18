@@ -76,6 +76,17 @@ walk is a crude word-overlap stand-in for the agent and gives a lower bound.
   The server accepts only the selected file and the operations in the review
   manifest. `vpp_snapshot` returns revision-scoped node IDs, terminals, bindings,
   script hosts, runtime assembly and help versions. A duplicate name is not an ID.
+* `vpp_inspect(tool_id)` returns one tool's key settings without running it:
+  Blob segmentation, connectivity, morphology, sorting and every `RunTimeMeasures`
+  entry; PMAlign training state, thresholds, grain limits, timeout and zones;
+  Caliper edge mode, polarities, positions, contrast, filter size, scorers and
+  region; Fixture space and transform; ToolBlock/ToolGroup/Job terminals, children
+  and script presence. Every tool also gets the stored run status, input image,
+  result count, owned bindings and `used_by`. Each entry carries a
+  `vpp_get_property` path, value, `help_id` and, only where the VisionPro 9.6 Help
+  states the condition, `depends_on` and `active` for the current mode.
+  Angles are radians with `value_deg`. Other tool types return the common part
+  and a hint to use `kb_members`.
 * `vpp_plan_change` takes `revision`, `tool_id`, `selected_space`, `comparison`
   (`gte` or `gt`) and `minimum_area` (JSON number). It creates one proposal, not
   a modified VPP. No job, camera, generic method or injected script can be run
@@ -100,3 +111,8 @@ The harness creates synthetic projects, publishes and reloads proposals,
 checks candidate files and rejects stale revisions. It also builds a temporary
 SQLite FTS5 index from the shared schema and compares German and English
 queries. It does not open a customer project or run a job.
+`vpp_inspect` is checked on synthetic Blob, PMAlign, Caliper, Fixture and ToolBlock
+objects and on every node of the QuickBuild "Count holes" sample (override with
+`VPRO_SAMPLE`): mode dependencies, that every path resolves to the reported value,
+and that every `help_id` exists in the real index at `%TEMP%\vprohelp\visionpro_all.db`
+(override with `VPRO_KB_REAL`; skipped when absent).

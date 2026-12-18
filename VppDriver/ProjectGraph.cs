@@ -147,6 +147,11 @@ namespace VppDriver
         internal IEnumerable<JObject> Dependents(string id) =>
             nodes.SelectMany(Connections).Where(b => (string)b["source_id"] == id);
 
+        /// <summary>Bindings owned by the node (its DataBindings and, for a ToolBlock, its terminals).</summary>
+        internal IEnumerable<JObject> ConnectionsOf(Node node) => Connections(node);
+
+        internal IEnumerable<Node> Children(string id) => nodes.Where(n => n.Parent == id);
+
         internal JArray Layout() => JArray.FromObject(nodes.Select(n => new
         {
             id = n.Id, name = n.Name, type = n.Tool.GetType().FullName,

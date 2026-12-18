@@ -9,7 +9,7 @@ using Newtonsoft.Json;
 using Newtonsoft.Json.Linq;
 using VppDriver;
 
-internal static class Program
+internal static partial class Program
 {
     private static void Check(bool predicate, string message)
     {
@@ -41,6 +41,7 @@ internal static class Program
         CheckFilterConflicts();
         CheckKnowledgeIndex();
         CheckPropertyPaths();
+        CheckInspector();
         using (var empty = new CogBlobTool())
             Check(RunReport.Execute(empty, false).Failed, "missing input is not a successful inspection");
     }

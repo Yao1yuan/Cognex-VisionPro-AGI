@@ -13,12 +13,16 @@
     <Compile Include="..\..\VppDriver\ReviewedChange.cs" Link="ReviewedChange.cs" />
     <Compile Include="..\..\VppDriver\KnowledgeBase.cs" Link="KnowledgeBase.cs" />
     <Compile Include="..\..\VppDriver\PropertyPath.cs" Link="PropertyPath.cs" />
+    <Compile Include="..\..\VppDriver\ToolInspector.cs" Link="ToolInspector.cs" />
     <Content Include="..\..\VppDriver\review-tools.json" Link="review-tools.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\vpro_doc\schema.sql" Link="schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\..\vpro_doc\search_terms.json" LogicalName="VppDriver.search_terms.json" />
     <Reference Include="Cognex.VisionPro" HintPath="$(VisionProDir)\Cognex.VisionPro.dll" Private="false" />
     <Reference Include="Cognex.VisionPro.Core" HintPath="$(VisionProDir)\Cognex.VisionPro.Core.dll" Private="false" />
     <Reference Include="Cognex.VisionPro.Blob" HintPath="$(VisionProDir)\Cognex.VisionPro.Blob.dll" Private="false" />
+    <Reference Include="Cognex.VisionPro.CalibFix" HintPath="$(VisionProDir)\Cognex.VisionPro.CalibFix.dll" Private="false" />
+    <Reference Include="Cognex.VisionPro.Caliper" HintPath="$(VisionProDir)\Cognex.VisionPro.Caliper.dll" Private="false" />
+    <Reference Include="Cognex.VisionPro.PMAlign" HintPath="$(VisionProDir)\Cognex.VisionPro.PMAlign.dll" Private="false" />
     <Reference Include="Cognex.VisionPro.QuickBuild.Core" HintPath="$(VisionProDir)\Cognex.VisionPro.QuickBuild.Core.dll" Private="false" />
     <Reference Include="Cognex.VisionPro.ToolGroup" HintPath="$(VisionProDir)\Cognex.VisionPro.ToolGroup.dll" Private="false" />
     <PackageReference Include="Newtonsoft.Json" Version="13.0.4" />

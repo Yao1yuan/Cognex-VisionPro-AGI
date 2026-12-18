@@ -54,7 +54,7 @@ namespace VppDriver
             if (Review == null || root != null) return;
             switch (operation)
             {
-                case "vpp_list_tools": case "vpp_snapshot": case "vpp_get_property":
+                case "vpp_list_tools": case "vpp_snapshot": case "vpp_get_property": case "vpp_inspect":
                 case "vpp_extract_script": case "vpp_plan_change":
                     Load(Review.Project);
                     break;

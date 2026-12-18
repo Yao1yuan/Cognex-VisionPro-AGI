@@ -199,6 +199,7 @@ namespace VppDriver
                 new { name = "vpp_load_file", description = "Load VPP file.", inputSchema = new { type = "object", properties = new { file_path = new { type = "string" } }, required = new[] { "file_path" } } },
                 new { name = "vpp_list_tools", description = "List all tools.", inputSchema = new { type = "object", properties = new { } } },
                 new { name = "vpp_snapshot", description = "Read the project graph, scoped tool IDs, connections, scripts and Blob settings without running. IDs are scoped to the returned revision.", inputSchema = new { type = "object", properties = new { } } },
+                new { name = "vpp_inspect", description = "One read-only summary of a tool's key settings without running: Blob segmentation/measures/connectivity, PMAlign thresholds/zones/training, Caliper edges/region, Fixture transform, ToolBlock terminals and children. Each entry has a vpp_get_property path, value, help_id and, where the Help documents it, depends_on/active for the current mode. Use before vpp_get_property.", inputSchema = new { type = "object", properties = new { tool_id = new { type = "string", description = "Scoped id or unique key from vpp_snapshot" } }, required = new[] { "tool_id" } } },
                 new { name = "vpp_plan_change", description = "Propose a Blob area filter in the selected coordinate space. Does not modify or run the project. gte = at least / mindestens; gt = greater than / größer als. Use a decimal point in JSON, no unit conversion.", inputSchema = new { type = "object", additionalProperties = false, properties = new {
                     revision = new { type = "string" }, tool_id = new { type = "string" }, selected_space = new { type = "string" },
                     comparison = new { type = "string", @enum = new[] { "gte", "gt" } },
@@ -249,6 +250,7 @@ namespace VppDriver
                     case "vpp_load_file": output = session.Load(args?["file_path"]?.ToString()); break;
                     case "vpp_list_tools": output = JsonConvert.SerializeObject(session.Graph.Listing); break;
                     case "vpp_snapshot": output = JsonConvert.SerializeObject(session.Snapshot(documentationVersion)); break;
+                    case "vpp_inspect": output = ToolInspector.Inspect(session.Graph, (string)args?["tool_id"]).ToString(Formatting.None); break;
                     case "vpp_plan_change": output = session.Propose(args).ToString(Formatting.None); break;
                     case "vpp_get_property": output = HandleGetSetRequest("get", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), null); break;
                     case "vpp_set_property": output = HandleGetSetRequest("set", args?["tool_name"]?.ToString(), args?["path"]?.ToString(), args?["value"]?.ToString()); break;
