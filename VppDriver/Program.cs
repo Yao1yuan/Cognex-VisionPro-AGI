@@ -875,7 +875,7 @@ namespace VppDriver
             targetObj = root; targetProp = null;
             if (string.IsNullOrWhiteSpace(path)) return true;
 
-            string[] parts = path.Split(new[] { '.' }, StringSplitOptions.RemoveEmptyEntries);
+            string[] parts = PropertyPath.Split(path);
             object current = root;
             BindingFlags flags = BindingFlags.Public | BindingFlags.Instance | BindingFlags.IgnoreCase;
 
@@ -884,42 +884,18 @@ namespace VppDriver
                 if (current == null) return false;
                 string part = parts[i];
 
+                // "(System.Int32)" is a binding type cast; the value itself is unchanged.
+                if (part.StartsWith("(") && part.EndsWith(")"))
+                {
+                    if (i == parts.Length - 1) { targetObj = current; targetProp = null; return true; }
+                    continue;
+                }
+
                 if (part.Contains("[") && part.EndsWith("]"))
                 {
-                    try
-                    {
-                        int open = part.IndexOf("[");
-                        string name = part.Substring(0, open);
-                        int idx = int.Parse(part.Substring(open + 1, part.Length - open - 2));
-
-                        object coll;
-                        if (string.IsNullOrEmpty(name))
-                        {
-                            coll = current; // 修复：[0] 处理自身集合
-                        }
-                        else
-                        {
-                            PropertyInfo pColl = current.GetType().GetProperty(name, flags);
-                            if (pColl == null) return false;
-                            coll = pColl.GetValue(current);
-                        }
-
-                        object found = null;
-                        if (coll is IList list && idx < list.Count) found = list[idx];
-                        else if (coll is IEnumerable en)
-                        {
-                            int cnt = 0;
-                            foreach (var item in en) { if (cnt == idx) { found = item; break; } cnt++; }
-                        }
-
-                        if (found != null)
-                        {
-                            current = found;
-                            if (i == parts.Length - 1) { targetObj = current; targetProp = null; return true; }
-                        }
-                        else return false;
-                    }
-                    catch { return false; }
+                    if (!PropertyPath.TryIndex(current, part, out object found)) return false;
+                    current = found;
+                    if (i == parts.Length - 1) { targetObj = current; targetProp = null; return true; }
                 }
                 else
                 {

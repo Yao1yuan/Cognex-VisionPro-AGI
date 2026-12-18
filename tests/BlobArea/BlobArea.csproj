@@ -12,6 +12,7 @@
     <Compile Include="..\..\VppDriver\ProjectSession.cs" Link="ProjectSession.cs" />
     <Compile Include="..\..\VppDriver\ReviewedChange.cs" Link="ReviewedChange.cs" />
     <Compile Include="..\..\VppDriver\KnowledgeBase.cs" Link="KnowledgeBase.cs" />
+    <Compile Include="..\..\VppDriver\PropertyPath.cs" Link="PropertyPath.cs" />
     <Content Include="..\..\VppDriver\review-tools.json" Link="review-tools.json" CopyToOutputDirectory="PreserveNewest" />
     <Content Include="..\..\vpro_doc\schema.sql" Link="schema.sql" CopyToOutputDirectory="PreserveNewest" />
     <EmbeddedResource Include="..\..\vpro_doc\search_terms.json" LogicalName="VppDriver.search_terms.json" />

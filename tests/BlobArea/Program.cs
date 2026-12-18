@@ -40,6 +40,7 @@ internal static class Program
         CheckGraph();
         CheckFilterConflicts();
         CheckKnowledgeIndex();
+        CheckPropertyPaths();
         using (var empty = new CogBlobTool())
             Check(RunReport.Execute(empty, false).Failed, "missing input is not a successful inspection");
     }
@@ -133,6 +134,30 @@ public CogPolygon GetBoundary(
         rejected = false;
         try { KnowledgeBase.Members("Cog'Blob", null); } catch (ArgumentException) { rejected = true; }
         Check(rejected, "type name must be a plain dotted name");
+    }
+
+    private static void CheckPropertyPaths()
+    {
+        // Agents copy the binding syntax shown by vpp_snapshot: Item[0] and Item["id"].
+        Check(PropertyPath.Split("Inputs.Item[\"a.b\"].Value.(System.Int32)")
+            .SequenceEqual(new[] { "Inputs", "Item[\"a.b\"]", "Value", "(System.Int32)" }), "path split keeps dots inside quoted keys");
+        var blob = new CogBlobTool();
+        blob.RunParams.RunTimeMeasures.Add(new CogBlobMeasure(CogBlobMeasureConstants.Area));
+        blob.RunParams.RunTimeMeasures.Add(new CogBlobMeasure(CogBlobMeasureConstants.Perimeter));
+        object measures = blob.RunParams.RunTimeMeasures;
+        Check(PropertyPath.TryIndex(measures, "Item[1]", out object second) && second is CogBlobMeasure m
+            && m.Measure == CogBlobMeasureConstants.Perimeter, "Item[n] indexes the current collection");
+        Check(PropertyPath.TryIndex(blob.RunParams, "RunTimeMeasures[0]", out object first)
+            && ((CogBlobMeasure)first).Measure == CogBlobMeasureConstants.Area, "Name[n] still indexes a property");
+        Check(!PropertyPath.TryIndex(measures, "Item[2]", out _) && !PropertyPath.TryIndex(measures, "Item[-1]", out _)
+            && !PropertyPath.TryIndex(measures, "Item[x]", out _), "out-of-range and malformed indexes are not found");
+
+        var block = new CogToolBlock();
+        var terminal = new CogToolBlockTerminal("NumHoles", typeof(int));
+        block.Inputs.Add(terminal);
+        Check(PropertyPath.TryIndex(block.Inputs, "Item[\"" + terminal.ID + "\"]", out object byId) && ReferenceEquals(byId, terminal),
+            "Item[\"id\"] resolves a ToolBlock terminal by its key");
+        Check(!PropertyPath.TryIndex(block.Inputs, "Item[\"missing\"]", out _), "unknown terminal key is not found, not an exception");
     }
 
     private static void CheckFilterConflicts()

@@ -130,6 +130,7 @@
     <Compile Include="BlobArea.cs" />
     <Compile Include="ReviewedChange.cs" />
     <Compile Include="KnowledgeBase.cs" />
+    <Compile Include="PropertyPath.cs" />
     <Compile Include="Properties\AssemblyInfo.cs" />
   </ItemGroup>
   <ItemGroup>
