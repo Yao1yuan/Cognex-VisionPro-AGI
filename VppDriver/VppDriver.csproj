@@ -136,6 +136,10 @@
   </ItemGroup>
   <ItemGroup>
     <Compile Include="Program.cs" />
+    <Compile Include="McpTools.cs" />
+    <Compile Include="ProjectEditing.cs" />
+    <Compile Include="PropertyAccess.cs" />
+    <Compile Include="ScriptSupport.cs" />
     <Compile Include="ProjectSession.cs" />
     <Compile Include="ProjectGraph.cs" />
     <Compile Include="RunReport.cs" />
